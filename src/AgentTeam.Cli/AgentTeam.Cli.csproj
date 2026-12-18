@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>AgentTeam.Cli</AssemblyName>
+    <RootNamespace>AgentTeam.Cli</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\AgentTeam.Core\AgentTeam.Core.csproj" />
+    <ProjectReference Include="..\AgentTeam.Model\AgentTeam.Model.csproj" />
+    <ProjectReference Include="..\AgentTeam.Runtime\AgentTeam.Runtime.csproj" />
+    <ProjectReference Include="..\AgentTeam.Storage\AgentTeam.Storage.csproj" />
+    <ProjectReference Include="..\AgentTeam.Tools\AgentTeam.Tools.csproj" />
+  </ItemGroup>
+</Project>

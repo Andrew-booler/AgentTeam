@@ -1,0 +1,16 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\AgentTeam.Core\AgentTeam.Core.csproj" />
+    <ProjectReference Include="..\AgentTeam.Tools\AgentTeam.Tools.csproj" />
+    <ProjectReference Include="..\AgentTeam.Model\AgentTeam.Model.csproj" />
+    <ProjectReference Include="..\AgentTeam.Storage\AgentTeam.Storage.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>

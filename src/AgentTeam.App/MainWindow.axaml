@@ -1,0 +1,224 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="AgentTeam.App.MainWindow"
+        Title="AgentTeam"
+        Width="1240"
+        Height="760"
+        MinWidth="980"
+        MinHeight="560">
+  <Grid RowDefinitions="Auto,*,Auto">
+
+    <!-- 顶部状态栏 -->
+    <Border Grid.Row="0" Background="#1b1b1b" Padding="12,8">
+      <StackPanel Orientation="Horizontal" Spacing="20">
+        <TextBlock Text="{Binding StatusText}" FontWeight="SemiBold" />
+        <TextBlock Text="{Binding StepsText}" Opacity="0.75" />
+        <TextBlock Text="{Binding ReadPolicyText}" Opacity="0.75" />
+        <TextBlock Text="{Binding ChangeSetSummaryText}" Opacity="0.75" />
+        <TextBlock Text="{Binding CostSummaryText}" Opacity="0.75" />
+      </StackPanel>
+    </Border>
+
+    <Grid Grid.Row="1" ColumnDefinitions="260,1,*,1,330">
+
+      <!-- 左侧会话列表 -->
+      <DockPanel Grid.Column="0" Background="#181818">
+        <Button DockPanel.Dock="Top"
+                Content="新建会话"
+                Command="{Binding NewSessionCommand}"
+                Margin="10" />
+        <ListBox ItemsSource="{Binding Sessions}"
+                 SelectedItem="{Binding SelectedSession}"
+                 Background="Transparent">
+          <ListBox.ItemTemplate>
+            <DataTemplate>
+              <StackPanel Spacing="2" Margin="2">
+                <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="{Binding Subtitle}" FontSize="11" Opacity="0.55" />
+              </StackPanel>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </DockPanel>
+
+      <Border Grid.Column="1" Background="#2b2b2b" />
+
+      <!-- 中间消息流 -->
+      <ScrollViewer Grid.Column="2" Padding="10">
+        <ItemsControl ItemsSource="{Binding Messages}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <Border Background="#222222"
+                      CornerRadius="6"
+                      Padding="12,8"
+                      Margin="0,0,0,8">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="{Binding Header}" FontSize="11" Opacity="0.55" />
+                  <TextBlock Text="{Binding Text}" TextWrapping="Wrap" />
+                </StackPanel>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+
+      <Border Grid.Column="3" Background="#2b2b2b" />
+
+      <!-- 右侧变更复核面板 -->
+      <DockPanel Grid.Column="4" Background="#181818" Margin="8">
+        <StackPanel DockPanel.Dock="Top" Spacing="6">
+          <TextBlock Text="本次运行变更" FontWeight="SemiBold" />
+          <TextBlock Text="{Binding ChangeSetSummaryText}"
+                     FontSize="11"
+                     Opacity="0.75"
+                     TextWrapping="Wrap" />
+          <Button Content="整体撤回"
+                  Command="{Binding WithdrawCommand}"
+                  HorizontalAlignment="Left" />
+          <TextBlock Text="{Binding WithdrawSummary}"
+                     IsVisible="{Binding HasWithdrawSummary}"
+                     FontSize="11"
+                     Foreground="#d7ba7d"
+                     TextWrapping="Wrap" />
+          <TextBlock Text="{Binding ConflictFilesText}"
+                     IsVisible="{Binding HasConflicts}"
+                     FontSize="11"
+                     Foreground="#e06c75"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+
+        <ScrollViewer>
+          <StackPanel Spacing="6">
+            <ItemsControl ItemsSource="{Binding WithdrawFiles}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Background="#1f1f1f" CornerRadius="4" Padding="8,4" Margin="0,0,0,4">
+                    <StackPanel Spacing="2">
+                      <TextBlock Text="{Binding OutcomeText}" FontSize="11" FontWeight="SemiBold" />
+                      <TextBlock Text="{Binding Path}" FontSize="10" Opacity="0.65" TextWrapping="Wrap" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <ItemsControl ItemsSource="{Binding ChangeSetFiles}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Expander Margin="0,0,0,4">
+                    <Expander.Header>
+                      <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="{Binding FileName}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Grid.Column="1"
+                                   Text="{Binding StatsText}"
+                                   FontSize="11"
+                                   Opacity="0.7"
+                                   Margin="8,0,0,0" />
+                      </Grid>
+                    </Expander.Header>
+                    <StackPanel Spacing="4">
+                      <TextBlock Text="{Binding File.Path}" FontSize="10" Opacity="0.6" TextWrapping="Wrap" />
+                      <TextBlock Text="{Binding DetailText}" FontSize="11" TextWrapping="Wrap" />
+                    </StackPanel>
+                  </Expander>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </ScrollViewer>
+      </DockPanel>
+    </Grid>
+
+    <!-- 底部输入区 -->
+    <Border Grid.Row="2" Background="#1b1b1b" Padding="10">
+      <Grid ColumnDefinitions="*,Auto,Auto" RowDefinitions="Auto,Auto">
+        <TextBox Grid.Row="0"
+                 Grid.Column="0"
+                 Text="{Binding InputText}"
+                 AcceptsReturn="True"
+                 MinHeight="64"
+                 MaxHeight="140"
+                 PlaceholderText="输入任务，点击发送执行" />
+        <Button Grid.Row="0"
+                Grid.Column="1"
+                Content="发送"
+                Command="{Binding SendCommand}"
+                Width="88"
+                Margin="8,0,0,0"
+                VerticalAlignment="Stretch" />
+        <Button Grid.Row="0"
+                Grid.Column="2"
+                Content="中止"
+                Command="{Binding AbortCommand}"
+                Width="72"
+                Margin="8,0,0,0"
+                VerticalAlignment="Stretch" />
+        <TextBlock Grid.Row="1"
+                   Grid.Column="0"
+                   Grid.ColumnSpan="3"
+                   Text="{Binding ErrorText}"
+                   IsVisible="{Binding HasError}"
+                   Foreground="#e06c75"
+                   FontSize="11"
+                   Margin="0,6,0,0"
+                   TextWrapping="Wrap" />
+      </Grid>
+    </Border>
+
+    <!-- 审批浮层：有挂起审批时覆盖整个窗口，逐项批准 / 拒绝或取消整批 -->
+    <Border Grid.Row="0"
+            Grid.RowSpan="3"
+            IsVisible="{Binding HasPendingApprovals}"
+            Background="#aa000000">
+      <Border Background="#242424"
+              CornerRadius="8"
+              Padding="16"
+              MaxWidth="760"
+              MaxHeight="560"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,8">
+            <TextBlock Text="需要确认的写入" FontSize="16" FontWeight="SemiBold" />
+            <TextBlock Text="本次写入超过自动写入阈值，请逐项批准或拒绝；取消整批按拒绝处理。"
+                       FontSize="11"
+                       Opacity="0.7"
+                       TextWrapping="Wrap" />
+          </StackPanel>
+          <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
+            <Button Content="取消整批" Command="{Binding CancelApprovalsCommand}" />
+          </StackPanel>
+          <ScrollViewer>
+            <ItemsControl ItemsSource="{Binding PendingApprovals}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Background="#1c1c1c" CornerRadius="6" Padding="10,8" Margin="0,0,0,6">
+                    <Grid ColumnDefinitions="*,Auto,Auto">
+                      <StackPanel Spacing="2">
+                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding Path}" FontSize="11" Opacity="0.7" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding Summary}" FontSize="10" Opacity="0.55" TextWrapping="Wrap" />
+                      </StackPanel>
+                      <Button Grid.Column="1"
+                              Content="批准"
+                              Margin="8,0,0,0"
+                              VerticalAlignment="Center"
+                              Command="{Binding $parent[Window].DataContext.ApproveCommand}"
+                              CommandParameter="{Binding Id}" />
+                      <Button Grid.Column="2"
+                              Content="拒绝"
+                              Margin="6,0,0,0"
+                              VerticalAlignment="Center"
+                              Command="{Binding $parent[Window].DataContext.DenyCommand}"
+                              CommandParameter="{Binding Id}" />
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </DockPanel>
+      </Border>
+    </Border>
+  </Grid>
+</Window>

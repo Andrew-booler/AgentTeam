@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AgentTeam.Core\AgentTeam.Core.csproj" />
+    <ProjectReference Include="..\AgentTeam.Model\AgentTeam.Model.csproj" />
+    <ProjectReference Include="..\AgentTeam.Presentation\AgentTeam.Presentation.csproj" />
+    <ProjectReference Include="..\AgentTeam.Runtime\AgentTeam.Runtime.csproj" />
+    <ProjectReference Include="..\AgentTeam.Storage\AgentTeam.Storage.csproj" />
+    <ProjectReference Include="..\AgentTeam.Tools\AgentTeam.Tools.csproj" />
+  </ItemGroup>
+
+</Project>

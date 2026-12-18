@@ -1,0 +1,17 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AgentTeam.App/AgentTeam.App.csproj" />
+    <Project Path="src/AgentTeam.Cli/AgentTeam.Cli.csproj" />
+    <Project Path="src/AgentTeam.Core/AgentTeam.Core.csproj" />
+    <Project Path="src/AgentTeam.Model/AgentTeam.Model.csproj" />
+    <Project Path="src/AgentTeam.Presentation/AgentTeam.Presentation.csproj" />
+    <Project Path="src/AgentTeam.Runtime/AgentTeam.Runtime.csproj" />
+    <Project Path="src/AgentTeam.Storage/AgentTeam.Storage.csproj" />
+    <Project Path="src/AgentTeam.Tools/AgentTeam.Tools.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AgentTeam.Core.Tests/AgentTeam.Core.Tests.csproj" />
+    <Project Path="tests/AgentTeam.Integration.Tests/AgentTeam.Integration.Tests.csproj" />
+    <Project Path="tests/AgentTeam.Runtime.Tests/AgentTeam.Runtime.Tests.csproj" />
+  </Folder>
+</Solution>

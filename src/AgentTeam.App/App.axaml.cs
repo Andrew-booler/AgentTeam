@@ -1,0 +1,150 @@
+using AgentTeam.Core;
+using AgentTeam.Model;
+using AgentTeam.Presentation;
+using AgentTeam.Runtime;
+using AgentTeam.Storage;
+using AgentTeam.Tools;
+using Avalonia;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Markup.Xaml;
+
+namespace AgentTeam.App;
+
+public partial class App : Application
+{
+    public override void Initialize() => AvaloniaXamlLoader.Load(this);
+
+    public override void OnFrameworkInitializationCompleted()
+    {
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            var composition = new AppComposition();
+            var viewModel = new MainWindowViewModel(
+                composition.Store,
+                composition,
+                composition,
+                composition.ReadPolicyText,
+                composition,
+                composition);
+
+            desktop.MainWindow = new MainWindow { DataContext = viewModel };
+            desktop.Exit += (_, _) => composition.Dispose();
+
+            _ = viewModel.InitializeAsync();
+        }
+
+        base.OnFrameworkInitializationCompleted();
+    }
+}
+
+/// <summary>组合根：唯一同时接触 Storage/Model/Tools 的位置，表现层只依赖 Core 与 Runtime。</summary>
+internal sealed class AppComposition :
+    ISessionRunner,
+    ISessionCreator,
+    IApprovalGateway,
+    IChangeSetGateway,
+    IDisposable
+{
+    private const string SystemPrompt =
+        "你是运行在 Windows 桌面上的 AgentTeam 编程助手。使用工作区内的文件工具完成任务，"
+        + "回复简洁中文；不要编造未读取到的文件内容。";
+
+    private readonly HttpClient _http;
+    private readonly AgentLoop _loop;
+    private readonly string _workspaceRoot;
+
+    public AppComposition()
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        _workspaceRoot = Path.Combine(local, "AgentTeam", "workspace");
+        Directory.CreateDirectory(_workspaceRoot);
+
+        var storeOptions = new StoreOptions(Path.Combine(local, "AgentTeam", "data"));
+        Store = new SqliteAgentStore(storeOptions);
+        Store.InitializeAsync().GetAwaiter().GetResult();
+        var artifacts = new SqliteArtifactStore(storeOptions);
+
+        var readPolicy = new ReadPolicyService(
+            new TrustedReadPolicyStore(Path.Combine(local, "AgentTeam", "settings.json")),
+            Store);
+        readPolicy.InitializeAsync().GetAwaiter().GetResult();
+        ReadPolicyText = $"读取档位：{readPolicy.Current.Mode}";
+
+        var registry = new InMemoryProviderRegistry();
+        registry.Upsert(new ProviderProfile(
+            "main",
+            ProviderProtocol.OpenAiChat,
+            "https://ws-8mf1tjg3auks3710.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            "qwen3.8-27b",
+            "AgentTeam.OpenAI.Main",
+            new ProviderCapabilities(ToolCalling: true),
+            new ProviderSettings(
+                Temperature: 0.2,
+                MaxOutputTokens: 2048,
+                MaxRetries: 2,
+                Timeout: TimeSpan.FromMinutes(2))));
+
+        _http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        var model = new OpenAiModelClient(_http, registry, new WindowsCredentialResolver());
+        Approvals = new ApprovalService(Store, new ApprovalOptions(TimeSpan.FromMinutes(5)));
+        ChangeSets = new ChangeSetService(Store, artifacts);
+
+        _loop = new AgentLoop(
+            model,
+            ToolRegistry.CreateDefault(),
+            Store,
+            Approvals,
+            artifacts: artifacts,
+            options: new LoopOptions(),
+            readBoundary: new ReadBoundary(_workspaceRoot, readPolicy.Current));
+    }
+
+    public SqliteAgentStore Store { get; }
+
+    public ApprovalService Approvals { get; }
+
+    public ChangeSetService ChangeSets { get; }
+
+    public string ReadPolicyText { get; }
+
+    public IReadOnlyList<ApprovalRequest> Pending => Approvals.Pending;
+
+    public Task<bool> DecideAsync(
+        string approvalId,
+        ApprovalDecision decision,
+        CancellationToken cancellationToken = default)
+        => Approvals.DecideAsync(approvalId, decision, cancellationToken);
+
+    public Task<int> CancelPendingAsync(string runId, CancellationToken cancellationToken = default)
+        => Approvals.CancelPendingAsync(runId, cancellationToken);
+
+    public Task<ChangeSet?> GetAsync(string runId, CancellationToken cancellationToken = default)
+        => ChangeSets.GetAsync(runId, cancellationToken);
+
+    public Task<IReadOnlyList<ChangeSetFile>> ListFilesAsync(
+        string changeSetId,
+        CancellationToken cancellationToken = default)
+        => Store.ListChangeSetFilesAsync(changeSetId, cancellationToken);
+
+    public Task<WithdrawResult> WithdrawAsync(string runId, CancellationToken cancellationToken = default)
+        => ChangeSets.WithdrawAsync(runId, cancellationToken);
+
+    public Task<Run> RunAsync(
+        string sessionId,
+        string userPrompt,
+        CancellationToken cancellationToken = default)
+        => _loop.RunAsync(
+            new LoopRequest(sessionId, "main", userPrompt, SystemPrompt, AgentId: "main"),
+            cancellationToken);
+
+    public async Task<Session> CreateAsync(string title, CancellationToken cancellationToken = default)
+    {
+        Directory.CreateDirectory(_workspaceRoot);
+        var now = DateTimeOffset.UtcNow;
+        var session = new Session(Guid.NewGuid().ToString("N"), title, _workspaceRoot, now, now);
+        await Store.CreateSessionAsync(session, cancellationToken).ConfigureAwait(false);
+        return session;
+    }
+
+    public void Dispose() => _http.Dispose();
+}
