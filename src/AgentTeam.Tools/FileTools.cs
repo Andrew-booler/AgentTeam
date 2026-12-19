@@ -111,6 +111,150 @@ public abstract class FileToolBase : IAgentTool
         return Path.GetRelativePath(Path.GetFullPath(context.WorkspaceRoot), fullPath).Replace('\\', '/');
     }
 
+    /// <summary>
+    /// 原子覆盖：同目录临时文件写完后替换目标。替换失败保留原文件并清理临时文件；
+    /// 覆盖已存在文件时保留 Unix 文件模式（Windows 由 File.Replace 保留目标元数据）。
+    /// </summary>
+    protected static Task WriteFileAtomicAsync(string path, string content, CancellationToken cancellationToken)
+        => WriteFileAtomicAsync(path, Utf8NoBom.GetBytes(content), cancellationToken);
+
+    protected static async Task WriteFileAtomicAsync(
+        string path,
+        byte[] content,
+        CancellationToken cancellationToken)
+    {
+        var temp = TempPathFor(path);
+
+        try
+        {
+            await using (var stream = CreateTempStream(temp))
+            {
+                await stream.WriteAsync(content, cancellationToken).ConfigureAwait(false);
+                stream.Flush(flushToDisk: true);
+            }
+
+            PreserveUnixMode(temp, path);
+            ReplaceFile(temp, path);
+        }
+        finally
+        {
+            TryDeleteTemp(temp);
+        }
+    }
+
+    /// <summary>原子追加：原文件字节原样复制后追加 UTF-8 内容，再替换；原文件不存在时等价新建。</summary>
+    protected static async Task AppendFileAtomicAsync(
+        string path,
+        string content,
+        CancellationToken cancellationToken)
+    {
+        var temp = TempPathFor(path);
+
+        try
+        {
+            await using (var stream = CreateTempStream(temp))
+            {
+                if (File.Exists(path))
+                {
+                    await using var source = new FileStream(
+                        path,
+                        FileMode.Open,
+                        FileAccess.Read,
+                        FileShare.Read);
+                    await source.CopyToAsync(stream, cancellationToken).ConfigureAwait(false);
+                }
+
+                await stream.WriteAsync(Utf8NoBom.GetBytes(content), cancellationToken).ConfigureAwait(false);
+                stream.Flush(flushToDisk: true);
+            }
+
+            PreserveUnixMode(temp, path);
+            ReplaceFile(temp, path);
+        }
+        finally
+        {
+            TryDeleteTemp(temp);
+        }
+    }
+
+    /// <summary>原子新建：临时文件写完后移动到目标；目标已存在时失败，不覆盖。</summary>
+    protected static async Task CreateFileAtomicAsync(
+        string path,
+        byte[] content,
+        CancellationToken cancellationToken)
+    {
+        var temp = TempPathFor(path);
+
+        try
+        {
+            await using (var stream = CreateTempStream(temp))
+            {
+                await stream.WriteAsync(content, cancellationToken).ConfigureAwait(false);
+                stream.Flush(flushToDisk: true);
+            }
+
+            File.Move(temp, path);
+        }
+        finally
+        {
+            TryDeleteTemp(temp);
+        }
+    }
+
+    private static FileStream CreateTempStream(string temp)
+        => new(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+
+    private static string TempPathFor(string path)
+    {
+        var directory = Path.GetDirectoryName(path);
+        if (string.IsNullOrEmpty(directory))
+        {
+            throw new IOException($"无法确定目标目录：{path}");
+        }
+
+        return Path.Combine(directory, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
+    }
+
+    /// <summary>Windows 已存在目标时用 File.Replace 保留目标元数据，其余情况用同卷 Move 覆盖。</summary>
+    private static void ReplaceFile(string temp, string path)
+    {
+        if (OperatingSystem.IsWindows() && File.Exists(path))
+        {
+            File.Replace(temp, path, destinationBackupFileName: null);
+            return;
+        }
+
+        File.Move(temp, path, overwrite: true);
+    }
+
+    private static void PreserveUnixMode(string temp, string path)
+    {
+        if (OperatingSystem.IsWindows() || !File.Exists(path))
+        {
+            return;
+        }
+
+        File.SetUnixFileMode(temp, File.GetUnixFileMode(path));
+    }
+
+    private static void TryDeleteTemp(string temp)
+    {
+        try
+        {
+            if (File.Exists(temp))
+            {
+                File.Delete(temp);
+            }
+        }
+        catch (IOException)
+        {
+            // 临时文件清理是尽力而为：原始写入异常已由调用方映射为 IoError。
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
     protected static async Task<ToolResult> WithArtifactAsync(
         ToolContext context,
         string content,
@@ -504,7 +648,8 @@ public sealed class CreateFileTool : FileToolBase
                 $"内容超过单文件上限 {context.MaxFileBytes} 字节");
         }
 
-        await File.WriteAllTextAsync(fullPath, content, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+        await CreateFileAtomicAsync(fullPath, Utf8NoBom.GetBytes(content), cancellationToken)
+            .ConfigureAwait(false);
 
         return ToolResult.Success(null, Encoding.UTF8.GetByteCount(content));
     }
@@ -575,11 +720,11 @@ public sealed class WriteFileTool : FileToolBase
 
         if (append)
         {
-            await File.AppendAllTextAsync(fullPath, content, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+            await AppendFileAtomicAsync(fullPath, content, cancellationToken).ConfigureAwait(false);
         }
         else
         {
-            await File.WriteAllTextAsync(fullPath, content, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+            await WriteFileAtomicAsync(fullPath, content, cancellationToken).ConfigureAwait(false);
         }
 
         return ToolResult.Success(null, Encoding.UTF8.GetByteCount(content));
@@ -664,7 +809,7 @@ public sealed class EditFileTool : FileToolBase
             return ToolResult.Failure(ToolErrorCode.TooLarge, "编辑后文件超过上限");
         }
 
-        await File.WriteAllTextAsync(fullPath, updated, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+        await WriteFileAtomicAsync(fullPath, updated, cancellationToken).ConfigureAwait(false);
 
         return ToolResult.Success(
             null,

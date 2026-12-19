@@ -27,14 +27,14 @@ public sealed class EvalRunner
         IEvalModelSource models,
         IArtifactStore? artifacts = null,
         TimeProvider? timeProvider = null,
-        Func<string, string, CancellationToken, Task<(int ExitCode, string Output)>>? scriptRunner = null)
+        EvalScriptRegistry? scripts = null)
     {
         _store = store;
         _models = models;
         _artifacts = artifacts;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _costs = new CostService(store, _timeProvider);
-        _judge = new EvalJudge(_costs, artifacts, scriptRunner);
+        _judge = new EvalJudge(_costs, artifacts, scripts, _timeProvider);
     }
 
     public async Task<EvalRun> RunAsync(

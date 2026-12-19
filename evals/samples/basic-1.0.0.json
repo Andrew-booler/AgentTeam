@@ -259,7 +259,7 @@
       "prompt": "新建 ok.txt，内容写入 ok。",
       "fixture": {},
       "judge": "testScript",
-      "script": "if (Test-Path ok.txt) { exit 0 } else { exit 1 }",
+      "script": "sample-file-exists",
       "allowedTools": ["create_file"],
       "maxCostUsd": 0.2,
       "maxDurationSeconds": 120,
