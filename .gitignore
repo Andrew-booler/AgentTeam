@@ -57,5 +57,6 @@ target/
 # 运行日志与临时文件
 *.log
 *.tmp
+*.patch
 logs/
 .screenshots/

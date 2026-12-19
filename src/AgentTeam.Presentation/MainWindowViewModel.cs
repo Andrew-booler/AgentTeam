@@ -12,6 +12,19 @@ public interface ISessionRunner
     Task<Run> RunAsync(string sessionId, string userPrompt, CancellationToken cancellationToken = default);
 }
 
+/// <summary>
+/// 由组合根实现：续跑入口。新运行记录 ParentRunId 指向被中断的旧运行，旧运行保持 Interrupted。
+/// 与 <see cref="ISessionRunner"/> 分开，未实现续跑的调用方按原入口发起新运行。
+/// </summary>
+public interface IContinuationRunner
+{
+    Task<Run> RunContinuationAsync(
+        string sessionId,
+        string parentRunId,
+        string userPrompt,
+        CancellationToken cancellationToken = default);
+}
+
 /// <summary>由组合根实现：在工作区根目录下创建会话。</summary>
 public interface ISessionCreator
 {
@@ -118,6 +131,7 @@ public sealed class MainWindowViewModel : ObservableObject
     private readonly ISessionCreator _sessions;
     private readonly IApprovalGateway _approvals;
     private readonly IChangeSetGateway _changeSets;
+    private readonly RunReplayService _replays;
     private readonly string _readPolicyText;
 
     private SessionRow? _selectedSession;
@@ -150,6 +164,7 @@ public sealed class MainWindowViewModel : ObservableObject
         _readPolicyText = readPolicyText;
         _approvals = approvals;
         _changeSets = changeSets;
+        _replays = new RunReplayService(store);
 
         SendCommand = new AsyncCommand(SendAsync, () => !IsBusy && SelectedSession is not null);
         NewSessionCommand = new AsyncCommand(NewSessionAsync, () => !IsBusy);
@@ -369,18 +384,18 @@ public sealed class MainWindowViewModel : ObservableObject
         }
 
         var sessionId = SelectedSession.Session.Id;
-        var runs = await _store.ListRunsAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        var latest = runs.OrderBy(item => item.StartedAt).LastOrDefault();
+        var replays = await _replays.LoadSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var latest = replays.LastOrDefault()?.Run;
         if (latest is not null)
         {
             _currentRunId = latest.Id;
             ApplyRun(latest);
+            await ApplyRunDiagnosticAsync(latest, cancellationToken).ConfigureAwait(false);
         }
 
-        foreach (var run in runs.OrderBy(item => item.StartedAt))
+        foreach (var replay in replays)
         {
-            var items = await _store.ListItemsAsync(run.Id, cancellationToken).ConfigureAwait(false);
-            foreach (var item in items.OrderBy(item => item.Seq))
+            foreach (var item in replay.Items)
             {
                 Messages.Add(new MessageRow(FormatHeader(item), ExtractText(item), item.Kind == ItemKind.ToolResult));
             }
@@ -496,6 +511,7 @@ public sealed class MainWindowViewModel : ObservableObject
         ErrorText = string.Empty;
         WithdrawSummary = string.Empty;
         ConflictFilesText = string.Empty;
+
         IsBusy = true;
         StatusText = "运行中…";
 
@@ -506,11 +522,26 @@ public sealed class MainWindowViewModel : ObservableObject
 
         try
         {
-            var run = await _runner
-                .RunAsync(SelectedSession.Session.Id, prompt, runCancellation.Token)
-                .ConfigureAwait(false);
+            var parentRunId = await ResolveContinuationParentAsync().ConfigureAwait(false);
+            if (parentRunId is not null)
+            {
+                StatusText = "续跑中…";
+            }
+
+            var run = parentRunId is not null && _runner is IContinuationRunner continuation
+                ? await continuation
+                    .RunContinuationAsync(
+                        SelectedSession.Session.Id,
+                        parentRunId,
+                        prompt,
+                        runCancellation.Token)
+                    .ConfigureAwait(false)
+                : await _runner
+                    .RunAsync(SelectedSession.Session.Id, prompt, runCancellation.Token)
+                    .ConfigureAwait(false);
             _currentRunId = run.Id;
             ApplyRun(run);
+            await ApplyRunDiagnosticAsync(run, CancellationToken.None).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -669,6 +700,21 @@ public sealed class MainWindowViewModel : ObservableObject
         await RefreshPendingApprovalsAsync().ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// 续跑判定：当前运行被启动恢复标记为 Interrupted 时，下一次发送作为续跑，ParentRunId 指向它；
+    /// 已完成/失败/中止的运行不建父子关系，避免把普通追问误记成续跑。
+    /// </summary>
+    private async Task<string?> ResolveContinuationParentAsync()
+    {
+        if (_currentRunId is null)
+        {
+            return null;
+        }
+
+        var run = await _store.GetRunAsync(_currentRunId).ConfigureAwait(false);
+        return run?.Status == RunStatus.Interrupted ? run.Id : null;
+    }
+
     private async Task<string?> ResolveCurrentRunIdAsync()
     {
         if (_currentRunId is not null)
@@ -727,6 +773,32 @@ public sealed class MainWindowViewModel : ObservableObject
 
         StatusText = $"运行 {run.Status}{reason}";
         StepsText = $"步数 {run.Steps} · tokens {run.TokensIn}/{run.TokensOut}";
+    }
+
+    /// <summary>
+    /// 终态失败时把 RunFinished 载荷里的脱敏原因显示到错误栏；旧载荷没有诊断字段时保持原状。
+    /// 桌面与 CLI 读的是同一份事件字段，不各自解析 stopReason。
+    /// </summary>
+    private async Task ApplyRunDiagnosticAsync(Run run, CancellationToken cancellationToken)
+    {
+        if (run.StopReason != StopReason.FatalError)
+        {
+            return;
+        }
+
+        var events = await _store.ListEventsAsync(run.SessionId, 0, cancellationToken).ConfigureAwait(false);
+        var payload = events
+            .LastOrDefault(item => item.Type == EventType.RunFinished && item.RunId == run.Id)
+            ?.PayloadJson;
+
+        if (payload is null || !RunFinishedPayload.TryReadDiagnostic(payload, out var errorCode, out var message))
+        {
+            return;
+        }
+
+        ErrorText = string.IsNullOrWhiteSpace(errorCode)
+            ? message ?? string.Empty
+            : $"{errorCode}：{message}";
     }
 
     private static string FormatHeader(Item item)

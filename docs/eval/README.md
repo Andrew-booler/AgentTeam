@@ -32,6 +32,7 @@
 ```
 
 - `judge`：`fileHash` / `testScript` / `judge` / `rubric`。
+- `script`：仅 `testScript` 使用，值必须是**已注册脚本 ID**，不是命令行或脚本文本。CLI 组合根注册样例脚本 `sample-file-exists`（绝对可执行文件 + 固定参数，经 argv 直传）；未注册的 ID 不启动进程，直接降级为参考失败。注册时拒绝 `-` 开头的开关参数与含 `ExecutionPolicy`/`Bypass` 的值。
 - `expect`：路径可以是 `$run.status`、`$run.stopReason`（终态比对），也可用 `sha256`、`content`、`exists:false`。
 - 夹具：`fixture` 为文本文件，`fixtureBase64` 为二进制文件；每次尝试写入独立临时工作区。
 - `repeats` 默认 3；命令行可用 `--repeats` 覆盖。
@@ -43,7 +44,8 @@
 `fileHash` > `testScript` > `judge`（需 rubric + 参考答案）> `rubric`。
 
 - 从任务声明的判定方式开始向后找第一个可用项；不可用会降级并在判定摘要里写明原因。
-- `fileHash` 与 `testScript` 是门禁；`judge` 有参考答案时是门禁；**纯 rubric 与降级结果只作参考（IsGate=false），不计入成功**。
+- `fileHash` 是门禁；`testScript` 仅在脚本已注册并真实执行时是门禁（退出码 0 通过）；未注册、缺少审计落点或执行失败都降级为参考失败（`IsGate=false`，不计成功）；`judge` 有参考答案时是门禁；**纯 rubric 与降级结果只作参考，不计入成功**。
+- 测试脚本执行前写 `started` 审计，结束写 `completed` / `failed`，取消或中止写 `canceled`；没有审计落点（未注入 artifact 存储）拒绝执行。
 - 判定依据的原始输出写入 artifact，`eval_attempts.output_ref` 可回查；摘要写入 `summary`。
 
 ## 运行方式

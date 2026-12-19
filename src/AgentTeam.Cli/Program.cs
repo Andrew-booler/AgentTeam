@@ -4,17 +4,23 @@ using AgentTeam.Model;
 using AgentTeam.Runtime;
 using AgentTeam.Storage;
 using AgentTeam.Tools;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace AgentTeam.Cli;
 
 /// <summary>
 /// 最小真实链路验证入口，与正式 UI 解耦。
 /// 凭据只通过引用名从 Windows 凭据管理器读取，命令行参数与输出都不含密钥。
+/// 结构化日志统一写 stderr，stdout 只保留可解析的运行摘要。
 /// </summary>
 internal static class Program
 {
     private static async Task<int> Main(string[] args)
     {
+        using var loggerFactory = CreateLoggerFactory();
+        var logger = loggerFactory.CreateLogger("AgentTeam.Cli");
+
         if (args.Length > 0 && string.Equals(args[0], "eval", StringComparison.OrdinalIgnoreCase))
         {
             return await RunEvalAsync(args[1..]);
@@ -25,14 +31,17 @@ internal static class Program
             Console.Error.WriteLine($"参数错误：{error}");
             Console.Error.WriteLine(
                 "用法：AgentTeam.Cli --base-url <url> --model <name> --credential-ref <target> --prompt <text> "
-                + "[--workspace <dir>] [--max-output-tokens 64] [--max-steps 3] [--tools default|none]");
+                + "[--workspace <dir>] [--storage <dir>] [--resume <runId>] "
+                + "[--max-output-tokens 64] [--max-steps 3] [--tools default|none]");
             return 2;
         }
 
-        var root = Path.Combine(
-            Path.GetTempPath(),
-            "agentteam-smoke",
-            DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"));
+        var root = options.Storage is null
+            ? Path.Combine(
+                Path.GetTempPath(),
+                "agentteam-smoke",
+                DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"))
+            : Path.GetFullPath(options.Storage);
 
         var workspace = options.Workspace ?? root;
         Directory.CreateDirectory(workspace);
@@ -42,10 +51,57 @@ internal static class Program
         var store = new SqliteAgentStore(storeOptions);
         await store.InitializeAsync();
         var artifacts = new SqliteArtifactStore(storeOptions);
+        var replayService = new RunReplayService(store);
 
-        var now = DateTimeOffset.UtcNow;
-        var session = new Session(Guid.NewGuid().ToString("N"), "smoke", workspace, now, now);
-        await store.CreateSessionAsync(session);
+        // 启动恢复：先标记上次异常退出遗留的未完成运行，再装载会话；同一进程只执行一次。
+        var recovered = await new RunStartupRecovery(store).RunAsync();
+        if (recovered.Count > 0)
+        {
+            logger.LogWarning(
+                "startup.recovery count={Count} runIds={RunIds}",
+                recovered.Count,
+                string.Join(",", recovered.Select(item => item.Id)));
+        }
+
+        Console.WriteLine($"RECOVERY recovered={recovered.Count}");
+
+        Session session;
+        string? parentRunId = null;
+
+        if (options.ResumeRunId is not null)
+        {
+            var parent = await store.GetRunAsync(options.ResumeRunId);
+            if (parent is null)
+            {
+                Console.Error.WriteLine($"RESUME 找不到父运行：{options.ResumeRunId}");
+                return 2;
+            }
+
+            if (parent.Status != RunStatus.Interrupted)
+            {
+                Console.Error.WriteLine($"RESUME 父运行状态为 {parent.Status}，只有 Interrupted 可续跑");
+                return 2;
+            }
+
+            var existing = await store.GetSessionAsync(parent.SessionId);
+            if (existing is null)
+            {
+                Console.Error.WriteLine($"RESUME 会话不存在：{parent.SessionId}");
+                return 2;
+            }
+
+            session = existing;
+            parentRunId = parent.Id;
+            workspace = session.WorkspaceRoot;
+            Directory.CreateDirectory(workspace);
+            Console.WriteLine($"RESUME parent={parent.Id} session={session.Id} workspace={workspace}");
+        }
+        else
+        {
+            var now = DateTimeOffset.UtcNow;
+            session = new Session(Guid.NewGuid().ToString("N"), "smoke", workspace, now, now);
+            await store.CreateSessionAsync(session);
+        }
 
         var registry = new InMemoryProviderRegistry();
         registry.Upsert(new ProviderProfile(
@@ -72,7 +128,9 @@ internal static class Program
             store,
             approvals,
             artifacts: artifacts,
-            options: new LoopOptions(MaxSteps: options.MaxSteps, MaxTokens: 20_000, MaxCost: 1m));
+            options: new LoopOptions(MaxSteps: options.MaxSteps, MaxTokens: 20_000, MaxCost: 1m),
+            logger: loggerFactory.CreateLogger<AgentLoop>(),
+            providers: registry);
 
         Console.WriteLine($"provider={options.Model} workspace={workspace} tools={options.UseTools}");
 
@@ -83,6 +141,7 @@ internal static class Program
                 "smoke",
                 options.Prompt,
                 SystemPrompt: "你是最小验证助手。严格按用户要求执行，不要额外发挥。",
+                ParentRunId: parentRunId,
                 AgentId: "smoke"));
 
             Console.WriteLine(
@@ -98,7 +157,7 @@ internal static class Program
                     + $"output={cost.OutputTokens} estimated={Usd(cost.CostEstimatedUsd)} "
                     + $"settled={Usd(cost.CostSettledUsd)} compaction={Usd(cost.CostCompactionUsd)}");
 
-            foreach (var item in await store.ListItemsAsync(run.Id))
+            foreach (var item in (await replayService.LoadRunAsync(run.Id))?.Items ?? [])
             {
                 if (item.Kind is not (ItemKind.AssistantMessage or ItemKind.ToolResult or ItemKind.Approval))
                 {
@@ -119,10 +178,33 @@ internal static class Program
                     + $"error={invocation.ErrorCode ?? "-"} durationMs={invocation.DurationMs}");
             }
 
-            return run.Status == RunStatus.Completed ? 0 : 3;
+            if (run.Status == RunStatus.Completed)
+            {
+                return 0;
+            }
+
+            // 退出码 3：运行未完成。stderr 必须给出可诊断原因，字段与 RunFinished 载荷一致。
+            var failure = await ReadRunFailureAsync(store, run);
+            logger.LogWarning(
+                "run.finished runId={RunId} provider={ProviderId} model={Model} status={Status} "
+                + "stopReason={StopReason} errorCode={ErrorCode}",
+                run.Id,
+                "smoke",
+                options.Model,
+                run.Status,
+                run.StopReason,
+                failure.ErrorCode);
+            Console.Error.WriteLine(
+                $"RUN_FAILED code={failure.ErrorCode} message={failure.Message} runId={run.Id}");
+            return 3;
         }
         catch (ModelException exception)
         {
+            logger.LogError(
+                "cli.modelError errorCode={ErrorCode} exceptionType={ExceptionType} message={Message}",
+                DiagnosticCodes.ModelError(exception.Kind),
+                exception.GetType().Name,
+                DiagnosticSanitizer.Sanitize(exception.Message));
             Console.Error.WriteLine(
                 $"MODEL_ERROR kind={exception.Kind} retryable={exception.Retryable} "
                 + $"status={exception.StatusCode?.ToString() ?? "-"} message={exception.Message}");
@@ -130,9 +212,51 @@ internal static class Program
         }
         catch (Exception exception)
         {
+            logger.LogError(
+                "cli.unexpected errorCode={ErrorCode} exceptionType={ExceptionType} message={Message}",
+                DiagnosticCodes.UnhandledException,
+                exception.GetType().Name,
+                DiagnosticSanitizer.Sanitize(exception.Message));
             Console.Error.WriteLine($"UNEXPECTED {exception.GetType().Name}: {exception.Message}");
             return 1;
         }
+    }
+
+    /// <summary>从该运行的 RunFinished 载荷读取诊断；旧载荷没有字段时降级为按 StopReason 生成的错误码。</summary>
+    private static async Task<RunFailure> ReadRunFailureAsync(IAgentStore store, Run run)
+    {
+        var events = await store.ListEventsAsync(run.SessionId).ConfigureAwait(false);
+        var payload = events
+            .LastOrDefault(item => item.Type == EventType.RunFinished && item.RunId == run.Id)
+            ?.PayloadJson;
+
+        if (payload is not null
+            && RunFinishedPayload.TryReadDiagnostic(payload, out var errorCode, out var message)
+            && !string.IsNullOrWhiteSpace(errorCode))
+        {
+            return new RunFailure(errorCode!, message ?? string.Empty);
+        }
+
+        return new RunFailure(DiagnosticCodes.RunStop(run.StopReason), "运行未正常完成，详见轨迹事件");
+    }
+
+    /// <summary>
+    /// 组合根的日志装配：单行、无颜色、全部写 stderr，保证 stdout 的 RUN/ITEM 摘要不被日志污染。
+    /// </summary>
+    private static ILoggerFactory CreateLoggerFactory()
+    {
+        return LoggerFactory.Create(builder =>
+        {
+            builder.SetMinimumLevel(LogLevel.Information);
+            builder.AddSimpleConsole(console =>
+            {
+                console.SingleLine = true;
+                console.TimestampFormat = "HH:mm:ss ";
+                console.ColorBehavior = Microsoft.Extensions.Logging.Console.LoggerColorBehavior.Disabled;
+            });
+            builder.Services.Configure<Microsoft.Extensions.Logging.Console.ConsoleLoggerOptions>(
+                console => console.LogToStandardErrorThreshold = LogLevel.Trace);
+        });
     }
 
     /// <summary>
@@ -220,7 +344,7 @@ internal static class Program
 
         var client = new OpenAiModelClient(http, registry, new WindowsCredentialResolver());
         var sources = new CliEvalModels(client, modelNames);
-        var runner = new EvalRunner(store, sources, artifacts);
+        var runner = new EvalRunner(store, sources, artifacts, scripts: EvalSampleScripts.Create());
 
         var runs = new List<(EvalRun Run, IReadOnlyList<EvalTaskResult> Results, EvalRunStatistics Statistics)>();
         foreach (var profile in profiles)
@@ -284,7 +408,9 @@ internal static class Program
         string? Workspace,
         int MaxOutputTokens,
         int MaxSteps,
-        bool UseTools)
+        bool UseTools,
+        string? Storage = null,
+        string? ResumeRunId = null)
     {
         public static bool TryParse(string[] args, out CliOptions options, out string error)
         {
@@ -352,6 +478,8 @@ internal static class Program
                 || !string.Equals(toolsValue, "none", StringComparison.OrdinalIgnoreCase);
 
             values.TryGetValue("workspace", out var workspace);
+            values.TryGetValue("storage", out var storage);
+            values.TryGetValue("resume", out var resume);
 
             options = new CliOptions(
                 baseUrl,
@@ -361,7 +489,9 @@ internal static class Program
                 string.IsNullOrWhiteSpace(workspace) ? null : workspace,
                 maxOutputTokens,
                 maxSteps,
-                useTools);
+                useTools,
+                string.IsNullOrWhiteSpace(storage) ? null : storage,
+                string.IsNullOrWhiteSpace(resume) ? null : resume);
 
             error = string.Empty;
             return true;
