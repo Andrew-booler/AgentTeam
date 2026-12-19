@@ -5,6 +5,8 @@ using System.Text.Json;
 using AgentTeam.Core;
 using AgentTeam.Model;
 using AgentTeam.Tools;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AgentTeam.Runtime;
 
@@ -56,6 +58,7 @@ public sealed class AgentLoop
     private readonly ReadBoundary? _readBoundary;
     private readonly ChangeSetService _changeSets;
     private readonly CostService _costs;
+    private readonly ILogger<AgentLoop> _logger;
 
     public AgentLoop(
         IModelClient model,
@@ -65,7 +68,8 @@ public sealed class AgentLoop
         IArtifactStore? artifacts = null,
         LoopOptions? options = null,
         TimeProvider? timeProvider = null,
-        ReadBoundary? readBoundary = null)
+        ReadBoundary? readBoundary = null,
+        ILogger<AgentLoop>? logger = null)
     {
         _model = model;
         _tools = tools;
@@ -74,6 +78,7 @@ public sealed class AgentLoop
         _artifacts = artifacts;
         _options = options ?? new LoopOptions();
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _logger = logger ?? NullLogger<AgentLoop>.Instance;
         _costs = new CostService(_store, _timeProvider);
         _compactor = new ContextCompactor(_model, _store, _options, _costs, _timeProvider);
         _readBoundary = readBoundary;
@@ -298,7 +303,26 @@ public sealed class AgentLoop
                             cancellationToken).ConfigureAwait(false);
                     }
 
-                    return await FinishAsync(run, RunStatus.Failed, StopReason.FatalError, cancellationToken)
+                    // 致命错误必须落原因：事件载荷带 errorCode/message，日志只带结构化字段与脱敏消息。
+                    var failure = DiagnosticCodes.FromModelException(streamError);
+                    _logger.LogError(
+                        "run.fatalError runId={RunId} provider={ProviderId} model={Model} errorCode={ErrorCode} "
+                        + "exceptionType={ExceptionType} retryable={Retryable} attempts={Attempts} message={Message}",
+                        run.Id,
+                        request.ProviderId,
+                        string.IsNullOrEmpty(modelName) ? "-" : modelName,
+                        failure.ErrorCode,
+                        failure.ExceptionType,
+                        streamError.Retryable,
+                        attempts,
+                        failure.Message);
+
+                    return await FinishAsync(
+                            run,
+                            RunStatus.Failed,
+                            StopReason.FatalError,
+                            cancellationToken,
+                            failure)
                         .ConfigureAwait(false);
                 }
 
@@ -531,7 +555,9 @@ public sealed class AgentLoop
                                             stopReason = run.StopReason.ToString(),
                                             steps = run.Steps,
                                             tokensIn = run.TokensIn,
-                                            tokensOut = run.TokensOut
+                                            tokensOut = run.TokensOut,
+                                            errorCode = (string?)null,
+                                            message = (string?)null
                                         },
                                         _timeProvider.GetUtcNow(),
                                         cancellationToken).ConfigureAwait(false);
@@ -722,6 +748,19 @@ public sealed class AgentLoop
 
             return await FinishAsync(run, RunStatus.Aborted, StopReason.Aborted, CancellationToken.None)
                 .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            // 不在循环内吞异常：只记结构化诊断后再抛，由组合根决定如何终止进程。
+            _logger.LogError(
+                "run.unhandledException runId={RunId} provider={ProviderId} errorCode={ErrorCode} "
+                + "exceptionType={ExceptionType} message={Message}",
+                run.Id,
+                request.ProviderId,
+                DiagnosticCodes.UnhandledException,
+                exception.GetType().Name,
+                DiagnosticSanitizer.Sanitize(exception.Message));
+            throw;
         }
     }
 
@@ -986,7 +1025,8 @@ public sealed class AgentLoop
         Run run,
         RunStatus target,
         StopReason stopReason,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        RunFailure? failure = null)
     {
         if (RunStateMachine.IsTerminal(run.Status))
         {
@@ -1011,7 +1051,9 @@ public sealed class AgentLoop
                 costSettledUsd = costSummary.CostSettledUsd,
                 costCompactionUsd = costSummary.CostCompactionUsd,
                 unpricedCalls = costSummary.UnpricedCalls,
-                priceStatus = costSummary.PriceStatus
+                priceStatus = costSummary.PriceStatus,
+                errorCode = failure?.ErrorCode,
+                message = failure?.Message
             },
             _timeProvider.GetUtcNow(),
             cancellationToken).ConfigureAwait(false);

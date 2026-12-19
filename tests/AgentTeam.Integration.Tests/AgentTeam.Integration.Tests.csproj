@@ -19,6 +19,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\AgentTeam.Cli\AgentTeam.Cli.csproj" />
     <ProjectReference Include="..\..\src\AgentTeam.Presentation\AgentTeam.Presentation.csproj" />
     <ProjectReference Include="..\..\src\AgentTeam.Runtime\AgentTeam.Runtime.csproj" />
     <ProjectReference Include="..\..\src\AgentTeam.Tools\AgentTeam.Tools.csproj" />
