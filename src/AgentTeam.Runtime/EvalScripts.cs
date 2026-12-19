@@ -101,7 +101,39 @@ public sealed class EvalScriptRegistry
     }
 }
 
-/// <summary>一次测试脚本执行的审计记录；phase 为 started / completed / failed。</summary>
+/// <summary>
+/// 内置样例脚本注册表：CLI 组合根与样例任务包共用，
+/// 样例 `testScript` 只引用注册 ID，避免回退成自由命令文本。
+/// </summary>
+public static class EvalSampleScripts
+{
+    /// <summary>样例判定：工作区根下存在可读的 ok.txt 即通过（退出码 0）。</summary>
+    public const string FileExistsId = "sample-file-exists";
+
+    public static EvalScriptRegistry Create()
+    {
+        var registry = new EvalScriptRegistry();
+
+        if (OperatingSystem.IsWindows())
+        {
+            var shell = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.System),
+                "cmd.exe");
+            registry.Register(new EvalScriptDefinition(FileExistsId, shell, ["/c", "type", "ok.txt"]));
+        }
+        else
+        {
+            registry.Register(new EvalScriptDefinition(FileExistsId, FirstExisting("/bin/cat", "/usr/bin/cat"), ["ok.txt"]));
+        }
+
+        return registry;
+    }
+
+    private static string FirstExisting(params string[] candidates)
+        => candidates.FirstOrDefault(File.Exists) ?? candidates[0];
+}
+
+/// <summary>一次测试脚本执行的审计记录；phase 为 started / completed / failed / canceled。</summary>
 public sealed record EvalScriptAuditRecord(
     string RunId,
     string ScriptId,

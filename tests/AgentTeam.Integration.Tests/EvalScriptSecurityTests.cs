@@ -1,6 +1,8 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using AgentTeam.Core;
+using AgentTeam.Model;
 using AgentTeam.Runtime;
 using AgentTeam.Storage;
 
@@ -153,6 +155,95 @@ public sealed class EvalScriptSecurityTests : IDisposable
         Assert.False(assemblyText.Contains("-ExecutionPolicy", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public async Task Sample_suite_script_uses_registered_id_and_really_executes()
+    {
+        // 与 CLI 组合根相同的内置注册表，加载仓库样例任务包。
+        var samplePath = Path.Combine(RepoRoot(), "evals", "samples", "basic-1.0.0.json");
+        var document = await EvalSuiteLoader.LoadDocumentAsync(samplePath);
+        var (_, tasks) = EvalSuiteLoader.ToRecords(document, samplePath);
+        var task = tasks.Single(item => item.JudgeKind == EvalJudgeKind.TestScript);
+
+        Assert.Equal(EvalSampleScripts.FileExistsId, task.Script);
+
+        var judge = CreateJudge(EvalSampleScripts.Create(), _artifacts);
+        await File.WriteAllTextAsync(Path.Combine(_workspace, "ok.txt"), "ok");
+
+        var passed = await judge.EvaluateAsync(task, _workspace, MakeRun(), "prov", judgeModel: null);
+
+        var missingWorkspace = Path.Combine(_root, "workspace-missing");
+        Directory.CreateDirectory(missingWorkspace);
+        var failed = await judge.EvaluateAsync(task, missingWorkspace, MakeRun(), "prov", judgeModel: null);
+
+        Assert.True(passed.Passed, passed.Summary);
+        Assert.True(passed.IsGate);
+        Assert.False(failed.Passed);
+        Assert.True(failed.IsGate);
+        Assert.Contains(_artifacts.Saved, saved => saved.Preview == "eval-script:sample-file-exists:started");
+        Assert.Contains(_artifacts.Saved, saved => saved.Preview == "eval-script:sample-file-exists:completed");
+        Assert.Contains(_artifacts.Saved, saved => saved.Preview == "eval-script:sample-file-exists:failed");
+    }
+
+    [Fact]
+    public async Task Canceled_script_writes_canceled_audit()
+    {
+        var registry = new EvalScriptRegistry();
+        registry.Register(SlowScript("slow-script"));
+        var judge = CreateJudge(registry, _artifacts);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => judge.EvaluateAsync(
+            MakeTask("canceled", "slow-script"),
+            _workspace,
+            MakeRun(),
+            "prov",
+            judgeModel: null,
+            cancellation.Token));
+
+        Assert.Contains(_artifacts.Saved, saved => saved.Preview == "eval-script:slow-script:started");
+        Assert.Contains(_artifacts.Saved, saved => saved.Preview == "eval-script:slow-script:canceled");
+    }
+
+    [Fact]
+    public async Task Runner_with_cli_sample_scripts_executes_registered_script()
+    {
+        // 复刻 CLI 组合根：同一存储、artifact 与 EvalSampleScripts 注册表。
+        var artifacts = new SqliteArtifactStore(new StoreOptions(_root));
+        var runner = new EvalRunner(_store, new CreateFileModelSource(), artifacts, scripts: EvalSampleScripts.Create());
+        var suite = new EvalSuite(
+            "suite-cli-sample",
+            "CLI 样例",
+            "1.0.0",
+            DateTimeOffset.UtcNow,
+            "memory://cli-sample");
+        await _store.CreateEvalSuiteAsync(suite);
+
+        var task = new EvalTask(
+            "script-judge",
+            suite.Id,
+            "脚本判定",
+            "新建 ok.txt",
+            EvalJudgeKind.TestScript,
+            JsonSerializer.Serialize(new { text = new Dictionary<string, string>(), base64 = new Dictionary<string, string>() }),
+            "[]",
+            JsonSerializer.Serialize(new[] { "create_file" }),
+            1m,
+            60,
+            1,
+            EvalSampleScripts.FileExistsId);
+
+        var evalRun = await runner.RunAsync(
+            suite,
+            [task],
+            "prov",
+            new EvalRunOptions(Path.Combine(_root, "eval-workspaces")));
+
+        var attempt = Assert.Single(await _store.ListEvalAttemptsAsync(evalRun.Id));
+        Assert.True(attempt.Passed, attempt.Summary + " | " + attempt.Error);
+        Assert.Equal(EvalJudgeKind.TestScript, attempt.JudgeKind);
+        Assert.True(attempt.IsGate);
+    }
+
     public void Dispose()
     {
         try
@@ -221,8 +312,80 @@ public sealed class EvalScriptSecurityTests : IDisposable
             ? new EvalScriptDefinition(id, CmdPath(), ["/c", "echo", text])
             : new EvalScriptDefinition(id, "/bin/echo", [text]);
 
+    private static EvalScriptDefinition SlowScript(string id)
+        => OperatingSystem.IsWindows()
+            ? new EvalScriptDefinition(id, CmdPath(), ["/c", "timeout", "/t", "5", "/nobreak"])
+            : new EvalScriptDefinition(id, "/bin/sleep", ["5"]);
+
+    private static string RepoRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "AgentTeam.slnx")))
+            {
+                return directory.FullName;
+            }
+
+            directory = directory.Parent;
+        }
+
+        throw new InvalidOperationException("找不到仓库根目录");
+    }
+
     private static string CmdPath()
         => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+
+    private sealed class CreateFileModelSource : IEvalModelSource
+    {
+        public string Model(string providerId) => "test-model";
+
+        public IModelClient CreateAgent(string providerId, EvalTask task) => new ScriptedModelClient();
+
+        public IModelClient? CreateJudge(string providerId) => null;
+    }
+
+    private sealed class ScriptedModelClient : IModelClient
+    {
+        private readonly Queue<ModelEvent[]> _turns = new();
+
+        public ScriptedModelClient()
+        {
+            var arguments = JsonSerializer.Serialize(new { path = "ok.txt", content = "ok" });
+            _turns.Enqueue(
+            [
+                new ModelAttempt(1, "test-model"),
+                new ModelUsage(100, 0),
+                new ModelToolCallCompleted("c1", "create_file", arguments),
+                new ModelCompleted(ModelFinishReason.ToolCalls)
+            ]);
+            _turns.Enqueue(
+            [
+                new ModelAttempt(1, "test-model"),
+                new ModelUsage(0, 0),
+                new ModelTextDelta("done"),
+                new ModelCompleted(ModelFinishReason.Stop)
+            ]);
+        }
+
+        public async IAsyncEnumerable<ModelEvent> StreamAsync(
+            ModelRequest request,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            if (_turns.Count == 0)
+            {
+                throw new InvalidOperationException("模型脚本已用完");
+            }
+
+            foreach (var modelEvent in _turns.Dequeue())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return modelEvent;
+            }
+
+            await Task.CompletedTask;
+        }
+    }
 
     private sealed class FakeArtifactStore : IArtifactStore
     {

@@ -386,6 +386,17 @@ public sealed class EvalJudge
                 .RunAsync(definition, workspace, cancellationToken)
                 .ConfigureAwait(false);
         }
+        catch (OperationCanceledException)
+        {
+            await TryAuditAsync(
+                run.Id,
+                definition.Id,
+                "canceled",
+                exitCode: null,
+                "脚本执行被取消",
+                CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             await TryAuditAsync(
