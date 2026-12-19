@@ -173,18 +173,7 @@ public sealed class FileToolTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(outside, "secret.txt"), "secret");
         var link = Path.Combine(_root, "link");
 
-        try
-        {
-            Directory.CreateSymbolicLink(link, outside);
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return;
-        }
-        catch (IOException)
-        {
-            return;
-        }
+        SymbolicLinkSupport.CreateDirectoryLink(link, outside);
 
         var result = await RunAsync("read_file", new { path = "link/secret.txt" });
 

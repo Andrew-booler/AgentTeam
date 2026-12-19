@@ -178,15 +178,7 @@ public sealed class ReadBoundaryTests : IDisposable
     public async Task Symlink_inside_allowlist_pointing_outside_is_denied()
     {
         var link = Path.Combine(_allowed, "escape");
-        try
-        {
-            Directory.CreateSymbolicLink(link, _blocked);
-        }
-        catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
-        {
-            // 无创建链接权限的环境跳过该用例；本机实际可运行时覆盖到。
-            return;
-        }
+        SymbolicLinkSupport.CreateDirectoryLink(link, _blocked);
 
         var collector = new Collector();
         var context = Context(new ReadPolicySnapshot(ReadAccessMode.Allowlist, [_allowed]), collector);
