@@ -31,9 +31,7 @@ public sealed class RunReplayService
         string sessionId,
         CancellationToken cancellationToken = default)
     {
-        var runs = (await _store.ListRunsAsync(sessionId, cancellationToken).ConfigureAwait(false))
-            .OrderBy(run => run.StartedAt)
-            .ThenBy(run => run.Id, StringComparer.Ordinal);
+        var runs = OrderRuns(await _store.ListRunsAsync(sessionId, cancellationToken).ConfigureAwait(false));
 
         var replays = new List<RunReplay>();
         foreach (var run in runs)
@@ -42,6 +40,13 @@ public sealed class RunReplayService
         }
 
         return replays;
+    }
+
+    /// <summary>会话内最近一次运行；与 <see cref="LoadSessionAsync"/> 同一排序，供界面兜底定位当前运行。</summary>
+    public async Task<Run?> FindLatestRunAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        var runs = OrderRuns(await _store.ListRunsAsync(sessionId, cancellationToken).ConfigureAwait(false));
+        return runs.LastOrDefault();
     }
 
     /// <summary>单运行回放：CLI 摘要与测试按运行取同一条目序列。</summary>
@@ -64,4 +69,10 @@ public sealed class RunReplayService
             .ThenBy(item => item.Id, StringComparer.Ordinal)
             .ToArray();
     }
+
+    /// <summary>运行顺序的唯一来源：先开始时间，同刻按 Id 稳定排序。</summary>
+    private static IEnumerable<Run> OrderRuns(IEnumerable<Run> runs)
+        => runs
+            .OrderBy(run => run.StartedAt)
+            .ThenBy(run => run.Id, StringComparer.Ordinal);
 }

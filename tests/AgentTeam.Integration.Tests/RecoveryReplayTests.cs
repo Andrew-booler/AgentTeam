@@ -196,6 +196,75 @@ public sealed class RecoveryReplayTests : IDisposable
         Assert.Equal("第二步", ExtractText(replay.Items[1].PayloadJson));
     }
 
+    [Fact]
+    public async Task ConcurrentRecovery_TwoStores_RecoversEachRunOnce()
+    {
+        var session = await CreateSessionAsync();
+        var runs = new List<Run>();
+        for (var index = 0; index < 6; index++)
+        {
+            runs.Add(await CreateRunAsync(session, $"r-race-{index}", RunStatus.Planning, steps: index));
+        }
+
+        // 两个独立连接模拟两个进程同时启动。
+        var otherStore = new SqliteAgentStore(new StoreOptions(_root));
+        await otherStore.InitializeAsync();
+
+        var results = await Task.WhenAll(
+            new RunStartupRecovery(_store).RunAsync(),
+            new RunStartupRecovery(otherStore).RunAsync());
+
+        // 只恢复一次：合计等于候选数，且恰有一侧 recovered=0；没有 UNIQUE 冲突异常。
+        Assert.Equal(runs.Count, results.Sum(result => result.Count));
+        Assert.Equal(1, results.Count(result => result.Count == 0));
+
+        var events = await _store.ListEventsAsync(session.Id);
+        foreach (var run in runs)
+        {
+            Assert.Equal(RunStatus.Interrupted, (await _store.GetRunAsync(run.Id))!.Status);
+            Assert.Single(events, item => item.Type == EventType.RunFinished && item.RunId == run.Id);
+            Assert.Equal(ItemKind.SystemNote, Assert.Single(await _store.ListItemsAsync(run.Id)).Kind);
+        }
+    }
+
+    [Fact]
+    public async Task StartupRecovery_ConcurrentCalls_ScanOnce()
+    {
+        var session = await CreateSessionAsync();
+        var run = await CreateRunAsync(session, "r-once", RunStatus.Planning, steps: 1);
+
+        var startup = new RunStartupRecovery(_store);
+        Assert.False(startup.HasRun);
+
+        var first = startup.RunAsync();
+
+        // 进入即置位：第二个并发调用不会再次扫描存储。
+        Assert.True(startup.HasRun);
+        Assert.Empty(await startup.RunAsync());
+
+        var recovered = await first;
+        Assert.Equal(run.Id, Assert.Single(recovered).Id);
+        Assert.Single(await _store.ListItemsAsync(run.Id));
+        Assert.Empty(await startup.RunAsync());
+    }
+
+    [Fact]
+    public async Task LatestRun_FollowsReplayOrder_WhenStartTimesTie()
+    {
+        var session = await CreateSessionAsync();
+        var startedAt = DateTimeOffset.UtcNow.AddMinutes(-2);
+        await CreateRunAsync(session, "run-a", RunStatus.Completed, steps: 1, endedAt: startedAt, startedAt: startedAt);
+        await CreateRunAsync(session, "run-b", RunStatus.Interrupted, steps: 2, endedAt: startedAt, startedAt: startedAt);
+
+        var service = new RunReplayService(_store);
+        var latest = await service.FindLatestRunAsync(session.Id);
+        var replays = await service.LoadSessionAsync(session.Id);
+
+        // 界面兜底的“最近一次运行”与回放同序：同刻按 Id 排序。
+        Assert.Equal("run-b", latest!.Id);
+        Assert.Equal(latest.Id, replays[^1].RunId);
+    }
+
     private static string ExtractText(string payloadJson)
     {
         using var document = JsonDocument.Parse(payloadJson);
@@ -221,13 +290,14 @@ public sealed class RecoveryReplayTests : IDisposable
         string runId,
         RunStatus status,
         int steps,
-        DateTimeOffset? endedAt = null)
+        DateTimeOffset? endedAt = null,
+        DateTimeOffset? startedAt = null)
     {
         var run = new Run(
             runId,
             session.Id,
             status,
-            DateTimeOffset.UtcNow.AddMinutes(-1),
+            startedAt ?? DateTimeOffset.UtcNow.AddMinutes(-1),
             endedAt,
             status == RunStatus.Completed ? StopReason.Completed : StopReason.None,
             steps,

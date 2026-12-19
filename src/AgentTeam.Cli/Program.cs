@@ -54,7 +54,22 @@ internal static class Program
         var replayService = new RunReplayService(store);
 
         // 启动恢复：先标记上次异常退出遗留的未完成运行，再装载会话；同一进程只执行一次。
-        var recovered = await new RunStartupRecovery(store).RunAsync();
+        // 恢复失败不阻塞主流程（例如并发恢复抢占失败或库暂时繁忙），只记结构化日志。
+        IReadOnlyList<Run> recovered;
+        try
+        {
+            recovered = await new RunStartupRecovery(store).RunAsync();
+        }
+        catch (Exception exception)
+        {
+            recovered = [];
+            logger.LogError(
+                "startup.recoveryFailed errorCode={ErrorCode} exceptionType={ExceptionType} message={Message}",
+                DiagnosticCodes.UnhandledException,
+                exception.GetType().Name,
+                DiagnosticSanitizer.Sanitize(exception.Message));
+        }
+
         if (recovered.Count > 0)
         {
             logger.LogWarning(

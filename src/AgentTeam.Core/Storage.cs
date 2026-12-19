@@ -43,6 +43,14 @@ public interface IAgentStore
     /// <summary>未正常结束的运行（idle/planning/approving/acting），供崩溃恢复扫描。</summary>
     Task<IReadOnlyList<Run>> ListUnfinishedRunsAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// 崩溃恢复抢占：在单个事务内把候选运行中仍处于非终态的行标记为给定终态，返回受影响行数大于 0 的运行。
+    /// 并发恢复（多进程/多连接）时同一运行只会被一个调用者抢到，没抢到的直接跳过。
+    /// </summary>
+    Task<IReadOnlyList<Run>> TryMarkRunsInterruptedAsync(
+        IReadOnlyList<Run> candidates,
+        CancellationToken cancellationToken = default);
+
     /// <summary>分配会话内下一个事件序号并追加事件，同时推进 sessions.last_event_seq。</summary>
     Task<AgentEvent> AppendEventAsync(AgentEvent agentEvent, CancellationToken cancellationToken = default);
 
@@ -52,6 +60,12 @@ public interface IAgentStore
         CancellationToken cancellationToken = default);
 
     Task AppendItemAsync(Item item, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 在事务内取该运行的下一个条目序号（COALESCE(MAX(seq),0)+1）并追加条目，忽略传入的 Seq；
+    /// 唯一冲突时重算重试。恢复注记与其它并发写者共用该入口，避免同一运行序号重复。
+    /// </summary>
+    Task<Item> AppendItemNextSeqAsync(Item item, CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<Item>> ListItemsAsync(string runId, CancellationToken cancellationToken = default);
 

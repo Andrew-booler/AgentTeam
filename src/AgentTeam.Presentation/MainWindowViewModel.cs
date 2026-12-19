@@ -715,6 +715,10 @@ public sealed class MainWindowViewModel : ObservableObject
         return run?.Status == RunStatus.Interrupted ? run.Id : null;
     }
 
+    /// <summary>
+    /// 运行中兜底定位当前 run：与回放入口同一排序（RunReplayService），不另行查询 ListRuns 再排序，
+    /// 避免界面与回放对“最近一次运行”给出不同答案。
+    /// </summary>
     private async Task<string?> ResolveCurrentRunIdAsync()
     {
         if (_currentRunId is not null)
@@ -727,8 +731,8 @@ public sealed class MainWindowViewModel : ObservableObject
             return null;
         }
 
-        var runs = await _store.ListRunsAsync(SelectedSession.Session.Id).ConfigureAwait(false);
-        return runs.OrderBy(run => run.StartedAt).LastOrDefault()?.Id;
+        var latest = await _replays.FindLatestRunAsync(SelectedSession.Session.Id).ConfigureAwait(false);
+        return latest?.Id;
     }
 
     private async Task LoadMessagesSafelyAsync()

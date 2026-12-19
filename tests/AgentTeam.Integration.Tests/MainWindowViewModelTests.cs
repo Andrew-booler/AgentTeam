@@ -436,6 +436,28 @@ public sealed class MainWindowViewModelTests : IDisposable
         Assert.Null(runner.ParentRunId);
     }
 
+    [Fact]
+    public async Task Abort_during_first_run_falls_back_to_latest_run_from_replay()
+    {
+        var session = await CreateSessionAsync("兜底", DateTimeOffset.UtcNow);
+
+        var approvals = new FakeApprovalGateway();
+        var runner = new InFlightRunner(_store, session);
+        var viewModel = CreateViewModel(runner, approvals);
+        await viewModel.InitializeAsync();
+
+        // 会话此前没有运行：_currentRunId 为空，中止必须走与回放同序的兜底查询。
+        viewModel.InputText = "开始";
+        var sending = viewModel.SendAsync();
+        await runner.Started.Task;
+
+        await viewModel.AbortAsync();
+        await sending;
+
+        Assert.Contains(runner.RunId, approvals.CanceledRuns);
+        Assert.False(viewModel.IsBusy);
+    }
+
     private MainWindowViewModel CreateViewModel(
         ISessionRunner? runner = null,
         FakeApprovalGateway? approvals = null)
@@ -597,6 +619,51 @@ public sealed class MainWindowViewModelTests : IDisposable
                 EndedAt = DateTimeOffset.UtcNow
             };
 
+            await store.UpdateRunAsync(aborted);
+            return aborted;
+        }
+    }
+
+    /// <summary>先落库再等待取消，模拟“运行中但界面尚未拿到 run.Id”的中止场景。</summary>
+    private sealed class InFlightRunner(SqliteAgentStore store, Session session) : ISessionRunner
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public string RunId { get; } = Guid.NewGuid().ToString("N");
+
+        public async Task<Run> RunAsync(
+            string sessionId,
+            string userPrompt,
+            CancellationToken cancellationToken = default)
+        {
+            var run = new Run(
+                RunId,
+                session.Id,
+                RunStatus.Acting,
+                DateTimeOffset.UtcNow,
+                null,
+                StopReason.None,
+                1,
+                0,
+                0,
+                0m);
+            await store.CreateRunAsync(run);
+            Started.TrySetResult();
+
+            try
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            var aborted = run with
+            {
+                Status = RunStatus.Aborted,
+                StopReason = StopReason.Aborted,
+                EndedAt = DateTimeOffset.UtcNow
+            };
             await store.UpdateRunAsync(aborted);
             return aborted;
         }

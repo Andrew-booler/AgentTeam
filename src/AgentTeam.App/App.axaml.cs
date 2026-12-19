@@ -65,7 +65,15 @@ internal sealed class AppComposition :
         Store.InitializeAsync().GetAwaiter().GetResult();
 
         // 启动恢复先于界面装载：上次异常退出遗留的运行先被标记为 Interrupted，界面读到的就是终态。
-        new RunStartupRecovery(Store).RunAsync().GetAwaiter().GetResult();
+        // 恢复失败不阻塞启动：数据保持原样，界面按库中现状展示，下次启动可重试。
+        try
+        {
+            new RunStartupRecovery(Store).RunAsync().GetAwaiter().GetResult();
+        }
+        catch (Exception)
+        {
+            System.Diagnostics.Debug.WriteLine("startup.recoveryFailed");
+        }
 
         var artifacts = new SqliteArtifactStore(storeOptions);
 

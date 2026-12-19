@@ -173,6 +173,51 @@ public sealed class SqliteAgentStore : IAgentStore
         return await ReadRunsAsync(command, cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<IReadOnlyList<Run>> TryMarkRunsInterruptedAsync(
+        IReadOnlyList<Run> candidates,
+        CancellationToken cancellationToken = default)
+    {
+        if (candidates.Count == 0)
+        {
+            return [];
+        }
+
+        await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
+        using var transaction = connection.BeginTransaction(deferred: false);
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+
+        // 条件更新按受影响行数抢占：只有仍处于非终态的运行才会被改写。
+        command.CommandText =
+            """
+            UPDATE runs
+            SET status = $status, stop_reason = $stop, ended_at = $ended
+            WHERE id = $id AND status IN ('idle', 'planning', 'approving', 'acting');
+            """;
+        var status = command.Parameters.Add("$status", SqliteType.Text);
+        var stop = command.Parameters.Add("$stop", SqliteType.Text);
+        var ended = command.Parameters.Add("$ended", SqliteType.Text);
+        var id = command.Parameters.Add("$id", SqliteType.Text);
+
+        var claimed = new List<Run>(candidates.Count);
+        foreach (var run in candidates)
+        {
+            status.Value = EnumText(run.Status);
+            stop.Value = EnumText(run.StopReason);
+            ended.Value = run.EndedAt is null ? DBNull.Value : ToText(run.EndedAt.Value);
+            id.Value = run.Id;
+
+            var affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            if (affected > 0)
+            {
+                claimed.Add(run);
+            }
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return claimed;
+    }
+
     public async Task<AgentEvent> AppendEventAsync(AgentEvent agentEvent, CancellationToken cancellationToken = default)
     {
         await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
@@ -286,6 +331,70 @@ public sealed class SqliteAgentStore : IAgentStore
         command.Parameters.AddWithValue("$created", ToText(item.CreatedAt));
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
+
+    public async Task<Item> AppendItemNextSeqAsync(Item item, CancellationToken cancellationToken = default)
+    {
+        const int maxAttempts = 3;
+
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await AppendItemNextSeqOnceAsync(item, cancellationToken).ConfigureAwait(false);
+            }
+            catch (SqliteException exception) when (IsUniqueViolation(exception) && attempt < maxAttempts)
+            {
+                // 另一个写入者先占了同一个 seq：重新计算后再试。
+            }
+        }
+    }
+
+    private async Task<Item> AppendItemNextSeqOnceAsync(Item item, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
+        using var transaction = connection.BeginTransaction(deferred: false);
+
+        long seq;
+        await using (var read = connection.CreateCommand())
+        {
+            read.Transaction = transaction;
+            read.CommandText = "SELECT COALESCE(MAX(seq), 0) + 1 FROM items WHERE run_id = $rid;";
+            read.Parameters.AddWithValue("$rid", item.RunId);
+            var value = await read.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            seq = Convert.ToInt64(value, CultureInfo.InvariantCulture);
+        }
+
+        var stored = item with { Seq = seq };
+        await using (var insert = connection.CreateCommand())
+        {
+            insert.Transaction = transaction;
+            insert.CommandText =
+                $"""
+                INSERT INTO items ({ItemColumns})
+                VALUES ($id, $rid, $seq, $role, $kind, $payload, $version, $tokens, $agent, $origin, $status, $compactedBy, $created);
+                """;
+            insert.Parameters.AddWithValue("$id", stored.Id);
+            insert.Parameters.AddWithValue("$rid", stored.RunId);
+            insert.Parameters.AddWithValue("$seq", stored.Seq);
+            insert.Parameters.AddWithValue("$role", stored.Role);
+            insert.Parameters.AddWithValue("$kind", EnumText(stored.Kind));
+            insert.Parameters.AddWithValue("$payload", stored.PayloadJson);
+            insert.Parameters.AddWithValue("$version", stored.PayloadVersion);
+            insert.Parameters.AddWithValue("$tokens", stored.TokenEstimate);
+            insert.Parameters.AddWithValue("$agent", stored.AgentId);
+            insert.Parameters.AddWithValue("$origin", (object?)stored.OriginInvocationId ?? DBNull.Value);
+            insert.Parameters.AddWithValue("$status", EnumText(stored.ContextStatus));
+            insert.Parameters.AddWithValue("$compactedBy", (object?)stored.CompactedByItemId ?? DBNull.Value);
+            insert.Parameters.AddWithValue("$created", ToText(stored.CreatedAt));
+            await insert.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return stored;
+    }
+
+    private static bool IsUniqueViolation(SqliteException exception)
+        => exception.SqliteErrorCode == 19; // SQLITE_CONSTRAINT
 
     public Task<IReadOnlyList<Item>> ListItemsAsync(string runId, CancellationToken cancellationToken = default)
     {
