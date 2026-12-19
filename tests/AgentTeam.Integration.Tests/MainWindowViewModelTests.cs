@@ -399,6 +399,65 @@ public sealed class MainWindowViewModelTests : IDisposable
         Assert.False(viewModel.IsBusy);
     }
 
+    [Fact]
+    public async Task Send_after_interrupted_run_uses_continuation_with_parent_run_id()
+    {
+        var session = await CreateSessionAsync("续跑", DateTimeOffset.UtcNow);
+        var interrupted = RunFor(session, RunStatus.Interrupted, StopReason.Interrupted, steps: 2);
+        await _store.CreateRunAsync(interrupted);
+
+        var runner = new RecordingRunner(RunFor(session, RunStatus.Completed, StopReason.Completed, steps: 3));
+        var viewModel = CreateViewModel(runner);
+        await viewModel.InitializeAsync();
+
+        viewModel.InputText = "继续上次的任务";
+        await viewModel.SendAsync();
+
+        Assert.False(runner.DirectRunCalled);
+        Assert.Equal(interrupted.Id, runner.ParentRunId);
+        Assert.Equal(session.Id, runner.SessionId);
+    }
+
+    [Fact]
+    public async Task Send_after_completed_run_starts_plain_run_without_parent()
+    {
+        var session = await CreateSessionAsync("追问", DateTimeOffset.UtcNow);
+        var completed = RunFor(session, RunStatus.Completed, StopReason.Completed, steps: 1);
+        await _store.CreateRunAsync(completed);
+
+        var runner = new RecordingRunner(RunFor(session, RunStatus.Completed, StopReason.Completed, steps: 2));
+        var viewModel = CreateViewModel(runner);
+        await viewModel.InitializeAsync();
+
+        viewModel.InputText = "另一个任务";
+        await viewModel.SendAsync();
+
+        Assert.True(runner.DirectRunCalled);
+        Assert.Null(runner.ParentRunId);
+    }
+
+    [Fact]
+    public async Task Abort_during_first_run_falls_back_to_latest_run_from_replay()
+    {
+        var session = await CreateSessionAsync("兜底", DateTimeOffset.UtcNow);
+
+        var approvals = new FakeApprovalGateway();
+        var runner = new InFlightRunner(_store, session);
+        var viewModel = CreateViewModel(runner, approvals);
+        await viewModel.InitializeAsync();
+
+        // 会话此前没有运行：_currentRunId 为空，中止必须走与回放同序的兜底查询。
+        viewModel.InputText = "开始";
+        var sending = viewModel.SendAsync();
+        await runner.Started.Task;
+
+        await viewModel.AbortAsync();
+        await sending;
+
+        Assert.Contains(runner.RunId, approvals.CanceledRuns);
+        Assert.False(viewModel.IsBusy);
+    }
+
     private MainWindowViewModel CreateViewModel(
         ISessionRunner? runner = null,
         FakeApprovalGateway? approvals = null)
@@ -502,6 +561,37 @@ public sealed class MainWindowViewModelTests : IDisposable
             => Task.FromResult(result!);
     }
 
+    /// <summary>记录走了普通运行还是续跑入口，用于验证中断运行后的 ParentRunId 路由。</summary>
+    private sealed class RecordingRunner(Run result) : ISessionRunner, IContinuationRunner
+    {
+        public bool DirectRunCalled { get; private set; }
+
+        public string? ParentRunId { get; private set; }
+
+        public string? SessionId { get; private set; }
+
+        public Task<Run> RunAsync(
+            string sessionId,
+            string userPrompt,
+            CancellationToken cancellationToken = default)
+        {
+            DirectRunCalled = true;
+            SessionId = sessionId;
+            return Task.FromResult(result);
+        }
+
+        public Task<Run> RunContinuationAsync(
+            string sessionId,
+            string parentRunId,
+            string userPrompt,
+            CancellationToken cancellationToken = default)
+        {
+            SessionId = sessionId;
+            ParentRunId = parentRunId;
+            return Task.FromResult(result);
+        }
+    }
+
     /// <summary>等待取消令牌后把运行落库为 Aborted，模拟真实循环的中止路径。</summary>
     private sealed class CancellableRunner(SqliteAgentStore store, Run run) : ISessionRunner
     {
@@ -529,6 +619,51 @@ public sealed class MainWindowViewModelTests : IDisposable
                 EndedAt = DateTimeOffset.UtcNow
             };
 
+            await store.UpdateRunAsync(aborted);
+            return aborted;
+        }
+    }
+
+    /// <summary>先落库再等待取消，模拟“运行中但界面尚未拿到 run.Id”的中止场景。</summary>
+    private sealed class InFlightRunner(SqliteAgentStore store, Session session) : ISessionRunner
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public string RunId { get; } = Guid.NewGuid().ToString("N");
+
+        public async Task<Run> RunAsync(
+            string sessionId,
+            string userPrompt,
+            CancellationToken cancellationToken = default)
+        {
+            var run = new Run(
+                RunId,
+                session.Id,
+                RunStatus.Acting,
+                DateTimeOffset.UtcNow,
+                null,
+                StopReason.None,
+                1,
+                0,
+                0,
+                0m);
+            await store.CreateRunAsync(run);
+            Started.TrySetResult();
+
+            try
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            var aborted = run with
+            {
+                Status = RunStatus.Aborted,
+                StopReason = StopReason.Aborted,
+                EndedAt = DateTimeOffset.UtcNow
+            };
             await store.UpdateRunAsync(aborted);
             return aborted;
         }
