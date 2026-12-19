@@ -1,0 +1,1406 @@
+From 81f2600c8da6a866ccc34cbb0df651b93757c57d Mon Sep 17 00:00:00 2001
+From: AgentTeam <agentteam@local>
+Date: Sat, 19 Dec 2026 12:05:58 +0800
+Subject: [PATCH] =?UTF-8?q?fix(security):=20=E4=BF=AE=E5=A4=8D=20S1a=20?=
+ =?UTF-8?q?=E7=AC=A6=E5=8F=B7=E9=93=BE=E6=8E=A5=E9=80=83=E9=80=B8=E4=B8=8E?=
+ =?UTF-8?q?=20S1b=20=E8=AF=84=E6=B5=8B=E8=84=9A=E6=9C=AC=E4=BB=BB=E6=84=8F?=
+ =?UTF-8?q?=E6=89=A7=E8=A1=8C?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+S1a：WorkspacePathResolver/ReadBoundary 逐级解析每个路径分量的真实目标
+- 覆盖中间目录链接、叶子链接、悬空链接与相对分量 `..`，按 lstat 语义读取链接目标
+- 链接循环（超过 40 跳）、解析失败、越界统一返回 PathEscape
+- 工作区判定与 Allowlist 匹配只看真实目标，不再采信字面路径
+- 路径比较跟随平台：Windows OrdinalIgnoreCase，Linux Ordinal
+
+S1b：testScript 只按注册 ID 查找，删除 PowerShell 拼接执行
+- 新增 EvalScriptRegistry/EvalScriptDefinition：可执行文件 + 固定参数，经 ArgumentList 直传
+- 拒绝 `-` 开头的开关参数与含 ExecutionPolicy/Bypass 的参数，禁止相对可执行文件
+- 未注册脚本不启动进程，降级为参考失败（IsGate=false）
+- 执行前写 started 审计、结束写 completed/failed；无审计落点拒绝执行
+- 移除 EvalRunner/EvalJudge 上可注入任意脚本执行逻辑的公开委托参数
+
+测试：新增 SymlinkEscapeTests 8 例、EvalScriptSecurityTests 7 例，改写脚本判定用例
+---
+ src/AgentTeam.Runtime/EvalScripts.cs          | 191 +++++++++++++
+ src/AgentTeam.Runtime/Evaluation.cs           | 138 +++++++---
+ src/AgentTeam.Runtime/EvaluationRunner.cs     |   4 +-
+ src/AgentTeam.Tools/ReadPolicy.cs             |  51 ++--
+ src/AgentTeam.Tools/WorkspacePathResolver.cs  | 214 ++++++++++++---
+ .../EvalScriptSecurityTests.cs                | 254 +++++++++++++++++
+ .../EvaluationTests.cs                        |  26 +-
+ .../SymlinkEscapeTests.cs                     | 259 ++++++++++++++++++
+ 8 files changed, 1033 insertions(+), 104 deletions(-)
+ create mode 100644 src/AgentTeam.Runtime/EvalScripts.cs
+ create mode 100644 tests/AgentTeam.Integration.Tests/EvalScriptSecurityTests.cs
+ create mode 100644 tests/AgentTeam.Integration.Tests/SymlinkEscapeTests.cs
+
+diff --git a/src/AgentTeam.Runtime/EvalScripts.cs b/src/AgentTeam.Runtime/EvalScripts.cs
+new file mode 100644
+index 0000000..1de0b0f
+--- /dev/null
++++ b/src/AgentTeam.Runtime/EvalScripts.cs
+@@ -0,0 +1,191 @@
++using System.Diagnostics;
++using System.Text;
++using System.Text.Json;
++using AgentTeam.Core;
++
++namespace AgentTeam.Runtime;
++
++/// <summary>
++/// 已注册的评测测试脚本：只保存可执行文件与固定参数，不接受自由命令行、shell 开关或
++/// <c>ExecutionPolicy</c>/<c>Bypass</c> 之类的策略绕过值。任务清单里的 <c>script</c> 只是注册 ID。
++/// </summary>
++public sealed class EvalScriptDefinition
++{
++    public EvalScriptDefinition(string id, string executablePath, IReadOnlyList<string>? arguments = null)
++    {
++        if (string.IsNullOrWhiteSpace(id)
++            || id.Any(char.IsWhiteSpace)
++            || id.Contains('/')
++            || id.Contains('\\'))
++        {
++            throw new ArgumentException("脚本 ID 不能为空，且不能包含空白或路径分隔符", nameof(id));
++        }
++
++        if (string.IsNullOrWhiteSpace(executablePath))
++        {
++            throw new ArgumentException("可执行文件路径不能为空", nameof(executablePath));
++        }
++
++        if (!Path.IsPathRooted(executablePath))
++        {
++            throw new ArgumentException("可执行文件必须是绝对路径，禁止按 PATH 解析", nameof(executablePath));
++        }
++
++        var fixedArguments = arguments?.ToArray() ?? [];
++        foreach (var argument in fixedArguments)
++        {
++            if (string.IsNullOrEmpty(argument))
++            {
++                throw new ArgumentException("固定参数不能是空字符串", nameof(arguments));
++            }
++
++            if (argument[0] == '-')
++            {
++                throw new ArgumentException($"固定参数禁止以 - 开头的开关：{argument}", nameof(arguments));
++            }
++
++            if (argument.Contains("ExecutionPolicy", StringComparison.OrdinalIgnoreCase)
++                || argument.Contains("Bypass", StringComparison.OrdinalIgnoreCase))
++            {
++                throw new ArgumentException($"固定参数禁止包含 ExecutionPolicy/Bypass：{argument}", nameof(arguments));
++            }
++
++            if (argument.Contains('\0') || argument.Contains('\n') || argument.Contains('\r'))
++            {
++                throw new ArgumentException("固定参数禁止包含控制字符", nameof(arguments));
++            }
++        }
++
++        Id = id;
++        ExecutablePath = executablePath;
++        Arguments = fixedArguments;
++    }
++
++    public string Id { get; }
++
++    public string ExecutablePath { get; }
++
++    public IReadOnlyList<string> Arguments { get; }
++}
++
++/// <summary>测试脚本注册表：判定器只按 ID 查找，未注册的 ID 不启动任何进程。</summary>
++public sealed class EvalScriptRegistry
++{
++    private readonly Dictionary<string, EvalScriptDefinition> _scripts = new(StringComparer.Ordinal);
++
++    public static EvalScriptRegistry Empty { get; } = new();
++
++    public IReadOnlyList<EvalScriptDefinition> All
++        => _scripts.Values.OrderBy(script => script.Id, StringComparer.Ordinal).ToArray();
++
++    public void Register(EvalScriptDefinition definition)
++    {
++        ArgumentNullException.ThrowIfNull(definition);
++
++        if (!_scripts.TryAdd(definition.Id, definition))
++        {
++            throw new InvalidOperationException($"脚本 ID 已注册：{definition.Id}");
++        }
++    }
++
++    public bool TryGet(string? id, out EvalScriptDefinition definition)
++    {
++        if (!string.IsNullOrWhiteSpace(id) && _scripts.TryGetValue(id, out var found))
++        {
++            definition = found;
++            return true;
++        }
++
++        definition = null!;
++        return false;
++    }
++}
++
++/// <summary>一次测试脚本执行的审计记录；phase 为 started / completed / failed。</summary>
++public sealed record EvalScriptAuditRecord(
++    string RunId,
++    string ScriptId,
++    string Phase,
++    int? ExitCode,
++    string Detail,
++    DateTimeOffset At);
++
++/// <summary>测试脚本审计落点；没有落点时判定器拒绝执行脚本。</summary>
++public interface IEvalScriptAuditSink
++{
++    Task RecordAsync(EvalScriptAuditRecord record, CancellationToken cancellationToken = default);
++}
++
++/// <summary>把审计记录写入 artifact 存储；写入失败向上抛出，由判定器按“无审计落点”处理。</summary>
++internal sealed class ArtifactEvalScriptAuditSink(IArtifactStore artifacts) : IEvalScriptAuditSink
++{
++    public Task RecordAsync(EvalScriptAuditRecord record, CancellationToken cancellationToken = default)
++    {
++        var payload = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(record, AgentTeamJson.Options));
++        return artifacts.SaveAsync(
++            record.RunId,
++            payload,
++            $"eval-script:{record.ScriptId}:{record.Phase}",
++            cancellationToken);
++    }
++}
++
++/// <summary>
++/// 执行已注册脚本：可执行文件与参数分开传递（<see cref="ProcessStartInfo.ArgumentList"/>），
++/// 不经过 shell、不做字符串拼接，因此任务文本无法注入命令。
++/// </summary>
++internal static class EvalScriptExecutor
++{
++    public static async Task<(int ExitCode, string Output)> RunAsync(
++        EvalScriptDefinition definition,
++        string workspace,
++        CancellationToken cancellationToken)
++    {
++        var info = new ProcessStartInfo(definition.ExecutablePath)
++        {
++            WorkingDirectory = workspace,
++            RedirectStandardOutput = true,
++            RedirectStandardError = true,
++            UseShellExecute = false,
++            CreateNoWindow = true
++        };
++
++        foreach (var argument in definition.Arguments)
++        {
++            info.ArgumentList.Add(argument);
++        }
++
++        using var process = Process.Start(info)
++            ?? throw new InvalidOperationException("无法启动测试脚本进程");
++
++        try
++        {
++            // 并发读取两个流，避免子进程写满 stderr 缓冲区后阻塞。
++            var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
++            var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
++            await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
++            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
++            return (process.ExitCode, await stdoutTask.ConfigureAwait(false) + await stderrTask.ConfigureAwait(false));
++        }
++        catch (OperationCanceledException)
++        {
++            TryKill(process);
++            throw;
++        }
++    }
++
++    private static void TryKill(Process process)
++    {
++        try
++        {
++            if (!process.HasExited)
++            {
++                process.Kill(entireProcessTree: true);
++            }
++        }
++        catch (InvalidOperationException)
++        {
++            // 进程已退出或无法终止，取消路径不再抛出二次异常。
++        }
++    }
++}
+diff --git a/src/AgentTeam.Runtime/Evaluation.cs b/src/AgentTeam.Runtime/Evaluation.cs
+index 6fc5297..8f05332 100644
+--- a/src/AgentTeam.Runtime/Evaluation.cs
++++ b/src/AgentTeam.Runtime/Evaluation.cs
+@@ -193,16 +193,21 @@ public sealed class EvalJudge
+ 
+     private readonly IArtifactStore? _artifacts;
+     private readonly CostService _costs;
+-    private readonly Func<string, string, CancellationToken, Task<(int ExitCode, string Output)>> _scriptRunner;
++    private readonly EvalScriptRegistry _scripts;
++    private readonly IEvalScriptAuditSink? _audit;
++    private readonly TimeProvider _timeProvider;
+ 
+     public EvalJudge(
+         CostService costs,
+         IArtifactStore? artifacts = null,
+-        Func<string, string, CancellationToken, Task<(int ExitCode, string Output)>>? scriptRunner = null)
++        EvalScriptRegistry? scripts = null,
++        TimeProvider? timeProvider = null)
+     {
+         _costs = costs;
+         _artifacts = artifacts;
+-        _scriptRunner = scriptRunner ?? RunPowerShellAsync;
++        _scripts = scripts ?? EvalScriptRegistry.Empty;
++        _audit = artifacts is null ? null : new ArtifactEvalScriptAuditSink(artifacts);
++        _timeProvider = timeProvider ?? TimeProvider.System;
+     }
+ 
+     public async Task<EvalVerdict> EvaluateAsync(
+@@ -347,14 +352,109 @@ public sealed class EvalJudge
+         Run run,
+         CancellationToken cancellationToken)
+     {
+-        var (exitCode, output) = await _scriptRunner(workspace, task.Script!, cancellationToken)
+-            .ConfigureAwait(false);
+-        var summary = $"脚本退出码 {exitCode}；输出：{Truncate(output, 600)}";
++        // 只认注册表里的 ID：未注册不启动进程，直接降级为参考失败。
++        if (!_scripts.TryGet(task.Script, out var definition))
++        {
++            return new EvalVerdict(
++                false,
++                EvalJudgeKind.TestScript,
++                IsGate: false,
++                $"测试脚本未注册：{task.Script}（未启动进程，记为参考失败）");
++        }
++
++        if (!await TryAuditAsync(
++                run.Id,
++                definition.Id,
++                "started",
++                exitCode: null,
++                $"可执行文件 {definition.ExecutablePath}",
++                cancellationToken).ConfigureAwait(false))
++        {
++            return new EvalVerdict(
++                false,
++                EvalJudgeKind.TestScript,
++                IsGate: false,
++                "缺少测试脚本审计落点，拒绝执行脚本（记为参考失败）");
++        }
++
++        int exitCode;
++        string output;
++
++        try
++        {
++            (exitCode, output) = await EvalScriptExecutor
++                .RunAsync(definition, workspace, cancellationToken)
++                .ConfigureAwait(false);
++        }
++        catch (Exception exception) when (exception is not OperationCanceledException)
++        {
++            await TryAuditAsync(
++                run.Id,
++                definition.Id,
++                "failed",
++                exitCode: null,
++                exception.Message,
++                CancellationToken.None).ConfigureAwait(false);
++
++            return new EvalVerdict(
++                false,
++                EvalJudgeKind.TestScript,
++                IsGate: false,
++                $"测试脚本执行失败：{exception.Message}（记为参考失败）");
++        }
++
++        var ended = await TryAuditAsync(
++            run.Id,
++            definition.Id,
++            exitCode == 0 ? "completed" : "failed",
++            exitCode,
++            Truncate(output, 300),
++            CancellationToken.None).ConfigureAwait(false);
++
++        var summary = $"脚本 {definition.Id} 退出码 {exitCode}；输出：{Truncate(output, 600)}";
++        if (!ended)
++        {
++            summary += "（结束审计写入失败）";
++        }
++
+         var outputRef = await SaveRawAsync(run.Id, task.Id, "testscript", output, CancellationToken.None)
+             .ConfigureAwait(false);
+         return new EvalVerdict(exitCode == 0, EvalJudgeKind.TestScript, IsGate: true, summary, outputRef);
+     }
+ 
++    /// <summary>写一条脚本审计；没有落点或写入失败都返回 false，调用方据此拒绝执行或降级。</summary>
++    private async Task<bool> TryAuditAsync(
++        string runId,
++        string scriptId,
++        string phase,
++        int? exitCode,
++        string detail,
++        CancellationToken cancellationToken)
++    {
++        if (_audit is null)
++        {
++            return false;
++        }
++
++        try
++        {
++            await _audit.RecordAsync(
++                new EvalScriptAuditRecord(
++                    runId,
++                    scriptId,
++                    phase,
++                    exitCode,
++                    detail,
++                    _timeProvider.GetUtcNow()),
++                cancellationToken).ConfigureAwait(false);
++            return true;
++        }
++        catch (Exception exception) when (exception is not OperationCanceledException)
++        {
++            return false;
++        }
++    }
++
+     private async Task<EvalVerdict> EvaluateWithModelAsync(
+         EvalTask task,
+         string workspace,
+@@ -523,32 +623,6 @@ public sealed class EvalJudge
+         }
+     }
+ 
+-    private static async Task<(int ExitCode, string Output)> RunPowerShellAsync(
+-        string workspace,
+-        string script,
+-        CancellationToken cancellationToken)
+-    {
+-        var escaped = script.Replace("\"", "\\\"");
+-        var info = new ProcessStartInfo(
+-            "powershell",
+-            $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{escaped}\"")
+-        {
+-            WorkingDirectory = workspace,
+-            RedirectStandardOutput = true,
+-            RedirectStandardError = true,
+-            UseShellExecute = false,
+-            CreateNoWindow = true
+-        };
+-
+-        using var process = Process.Start(info)
+-            ?? throw new InvalidOperationException("无法启动测试脚本进程");
+-
+-        var stdout = await process.StandardOutput.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+-        var stderr = await process.StandardError.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+-        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+-        return (process.ExitCode, stdout + stderr);
+-    }
+-
+     private static string Normalize(string text)
+         => text.Replace("\r\n", "\n").TrimEnd();
+ 
+diff --git a/src/AgentTeam.Runtime/EvaluationRunner.cs b/src/AgentTeam.Runtime/EvaluationRunner.cs
+index 41fe7e8..f503022 100644
+--- a/src/AgentTeam.Runtime/EvaluationRunner.cs
++++ b/src/AgentTeam.Runtime/EvaluationRunner.cs
+@@ -27,14 +27,14 @@ public sealed class EvalRunner
+         IEvalModelSource models,
+         IArtifactStore? artifacts = null,
+         TimeProvider? timeProvider = null,
+-        Func<string, string, CancellationToken, Task<(int ExitCode, string Output)>>? scriptRunner = null)
++        EvalScriptRegistry? scripts = null)
+     {
+         _store = store;
+         _models = models;
+         _artifacts = artifacts;
+         _timeProvider = timeProvider ?? TimeProvider.System;
+         _costs = new CostService(store, _timeProvider);
+-        _judge = new EvalJudge(_costs, artifacts, scriptRunner);
++        _judge = new EvalJudge(_costs, artifacts, scripts, _timeProvider);
+     }
+ 
+     public async Task<EvalRun> RunAsync(
+diff --git a/src/AgentTeam.Tools/ReadPolicy.cs b/src/AgentTeam.Tools/ReadPolicy.cs
+index e941f1c..3826ebd 100644
+--- a/src/AgentTeam.Tools/ReadPolicy.cs
++++ b/src/AgentTeam.Tools/ReadPolicy.cs
+@@ -246,7 +246,7 @@ public sealed class ReadPolicyService
+             throw new DirectoryNotFoundException($"只读目录不存在：{full}");
+         }
+ 
+-        return WorkspacePathResolver.TryResolveFinalTarget(full, out var resolved)
++        return WorkspacePathResolver.TryResolveRealPath(full, out var resolved)
+             ? Path.TrimEndingDirectorySeparator(resolved)
+             : full;
+     }
+@@ -254,7 +254,8 @@ public sealed class ReadPolicyService
+ 
+ /// <summary>
+ /// 读取边界：工作区内始终可读；工作区外按档位判定。
+-/// 路径先规范化，再解析已存在祖先的符号链接最终目标，防止借链接绕过。
++/// 路径逐级解析每个分量的真实目标（含中间目录链接、叶子链接、悬空链接与 <c>..</c>），
++/// 工作区判定与 Allowlist 匹配都只看真实目标，不认字面路径。
+ /// </summary>
+ public sealed class ReadBoundary
+ {
+@@ -264,11 +265,11 @@ public sealed class ReadBoundary
+ 
+     public ReadBoundary(string workspaceRoot, ReadPolicySnapshot policy)
+     {
+-        _root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
++        _root = WorkspacePathResolver.ResolveRoot(workspaceRoot);
+         _mode = policy.Mode;
+         _allowed = policy.AllowlistDirectories
+             .Select(NormalizeAllowlistEntry)
+-            .Distinct(StringComparer.OrdinalIgnoreCase)
++            .Distinct(StringComparer.FromComparison(WorkspacePathResolver.PathComparison))
+             .ToArray();
+     }
+ 
+@@ -296,26 +297,19 @@ public sealed class ReadBoundary
+         }
+ 
+         var combined = Path.IsPathRooted(rawPath)
+-            ? Path.GetFullPath(rawPath)
+-            : Path.GetFullPath(Path.Combine(_root, rawPath));
++            ? rawPath
++            : Path.Combine(_root, rawPath);
+ 
+-        if (!WorkspacePathResolver.TryResolveFinalTarget(combined, out var resolved))
++        if (!WorkspacePathResolver.TryResolveRealPath(combined, out var resolved, out var resolveMessage))
+         {
+             error = ToolErrorCode.PathEscape;
+-            message = "无法解析路径的最终目标";
++            message = resolveMessage.Length == 0 ? "无法解析路径的最终目标" : resolveMessage;
+             return false;
+         }
+ 
+-        if (IsInside(_root, combined))
++        if (WorkspacePathResolver.IsInside(_root, resolved))
+         {
+-            if (!IsInside(_root, resolved))
+-            {
+-                error = ToolErrorCode.PathEscape;
+-                message = "路径通过符号链接指向工作区外";
+-                return false;
+-            }
+-
+-            fullPath = combined;
++            fullPath = resolved;
+             return true;
+         }
+ 
+@@ -328,7 +322,7 @@ public sealed class ReadBoundary
+ 
+             case ReadAccessMode.Allowlist:
+                 var matched = _allowed.FirstOrDefault(
+-                    directory => IsInside(directory, resolved) || IsInside(directory, combined));
++                    directory => WorkspacePathResolver.IsInside(directory, resolved));
+ 
+                 if (matched is null)
+                 {
+@@ -337,13 +331,13 @@ public sealed class ReadBoundary
+                     return false;
+                 }
+ 
+-                outside = new OutsideReadRecord(combined, _mode, matched);
+-                fullPath = combined;
++                outside = new OutsideReadRecord(resolved, _mode, matched);
++                fullPath = resolved;
+                 return true;
+ 
+             case ReadAccessMode.AllowAll:
+-                outside = new OutsideReadRecord(combined, _mode, MatchedDirectory: null);
+-                fullPath = combined;
++                outside = new OutsideReadRecord(resolved, _mode, MatchedDirectory: null);
++                fullPath = resolved;
+                 return true;
+ 
+             default:
+@@ -353,20 +347,15 @@ public sealed class ReadBoundary
+         }
+     }
+ 
+-    public bool IsInsideWorkspace(string path) => IsInside(_root, Path.GetFullPath(path));
++    public bool IsInsideWorkspace(string path)
++        => WorkspacePathResolver.TryResolveRealPath(path, out var resolved)
++            && WorkspacePathResolver.IsInside(_root, resolved);
+ 
+     private static string NormalizeAllowlistEntry(string directory)
+     {
+         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+-        return WorkspacePathResolver.TryResolveFinalTarget(full, out var resolved)
++        return WorkspacePathResolver.TryResolveRealPath(full, out var resolved)
+             ? Path.TrimEndingDirectorySeparator(resolved)
+             : full;
+     }
+-
+-    private static bool IsInside(string root, string path)
+-    {
+-        var normalizedRoot = Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar;
+-        return path.Equals(root, StringComparison.OrdinalIgnoreCase)
+-            || path.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase);
+-    }
+ }
+diff --git a/src/AgentTeam.Tools/WorkspacePathResolver.cs b/src/AgentTeam.Tools/WorkspacePathResolver.cs
+index b428648..a03e2a6 100644
+--- a/src/AgentTeam.Tools/WorkspacePathResolver.cs
++++ b/src/AgentTeam.Tools/WorkspacePathResolver.cs
+@@ -1,20 +1,37 @@
+ namespace AgentTeam.Tools;
+ 
+ /// <summary>
+-/// 工作区路径约束：只接受相对路径，规范化后必须落在工作区内；
+-/// 已存在的路径会解析符号链接最终目标，指向工作区外即判定逃逸。
++/// 工作区路径约束：只接受相对路径；逐级解析每个路径分量（中间目录链接、叶子链接、悬空链接、
++/// 相对分量 <c>..</c>）的真实目标，目标仍须位于工作区内。
++/// 越界、符号链接循环或解析失败一律返回 <see cref="ToolErrorCode.PathEscape"/>。
++/// 路径比较跟随平台：Windows 不区分大小写，其他平台区分大小写。
+ /// </summary>
+ public sealed class WorkspacePathResolver
+ {
++    private const int MaxLinkHops = 40;
++
++    private static readonly char[] Separators = Path.DirectorySeparatorChar == Path.AltDirectorySeparatorChar
++        ? [Path.DirectorySeparatorChar]
++        : [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar];
++
+     private readonly string _root;
+ 
+     public WorkspacePathResolver(string workspaceRoot)
+     {
+-        _root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
++        if (string.IsNullOrWhiteSpace(workspaceRoot))
++        {
++            throw new ArgumentException("工作区根目录不能为空", nameof(workspaceRoot));
++        }
++
++        _root = ResolveRoot(workspaceRoot);
+     }
+ 
+     public string Root => _root;
+ 
++    /// <summary>平台相关的路径比较规则。</summary>
++    public static StringComparison PathComparison =>
++        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
++
+     public bool TryResolve(string relativePath, out string fullPath, out ToolErrorCode error, out string message)
+     {
+         fullPath = string.Empty;
+@@ -35,73 +52,198 @@ public sealed class WorkspacePathResolver
+             return false;
+         }
+ 
+-        var combined = Path.GetFullPath(Path.Combine(_root, relativePath));
+-
+-        if (!IsInside(_root, combined))
++        if (!TryResolveRealPath(Path.Combine(_root, relativePath), out var resolved, out message))
+         {
+             error = ToolErrorCode.PathEscape;
+-            message = "路径越出工作区";
+             return false;
+         }
+ 
+-        if (!TryResolveExistingAncestor(combined, out var resolvedAncestor)
+-            || !IsInside(_root, resolvedAncestor))
++        if (!IsInside(_root, resolved))
+         {
+             error = ToolErrorCode.PathEscape;
+-            message = "路径通过符号链接指向工作区外";
++            message = "路径越出工作区";
+             return false;
+         }
+ 
+-        fullPath = combined;
++        fullPath = resolved;
+         return true;
+     }
+ 
+-    /// <summary>从目标向上找到第一个已存在的节点并解析其最终目标；用于识别“中间目录是链接”的逃逸。</summary>
+-    public static bool TryResolveFinalTarget(string path, out string resolved)
+-        => TryResolveExistingAncestor(path, out resolved);
++    /// <summary>把任意路径逐级解析为真实目标（悬空链接按其指向解析）；失败表示越界、循环或无法解析。</summary>
++    public static bool TryResolveRealPath(string path, out string resolved)
++        => TryResolveRealPath(path, out resolved, out _);
+ 
+-    /// <summary>从目标向上找到第一个已存在的节点并解析其最终目标；用于识别“中间目录是链接”的逃逸。</summary>
+-    private static bool TryResolveExistingAncestor(string path, out string resolved)
++    /// <summary>把任意路径逐级解析为真实目标；失败时给出可审计的原因。</summary>
++    internal static bool TryResolveRealPath(string path, out string resolved, out string message)
+     {
+-        resolved = path;
+-        var probe = path;
++        resolved = string.Empty;
++        message = string.Empty;
+ 
+-        while (!File.Exists(probe) && !Directory.Exists(probe))
++        if (string.IsNullOrWhiteSpace(path))
+         {
+-            var parent = Path.GetDirectoryName(probe);
+-            if (parent is null)
+-            {
+-                return true;
+-            }
+-
+-            probe = parent;
++            message = "路径不能为空";
++            return false;
+         }
+ 
+         try
+         {
+-            FileSystemInfo info = Directory.Exists(probe) ? new DirectoryInfo(probe) : new FileInfo(probe);
+-            var target = info.ResolveLinkTarget(returnFinalTarget: true);
+-            if (target is not null)
++            var absolute = Path.IsPathRooted(path) ? path : Path.GetFullPath(path);
++            var pathRoot = Path.GetPathRoot(absolute);
++            if (string.IsNullOrEmpty(pathRoot))
++            {
++                message = "无法解析路径根";
++                return false;
++            }
++
++            var pending = new Queue<string>(Split(absolute[pathRoot.Length..]));
++            var current = Path.EndsInDirectorySeparator(pathRoot)
++                ? pathRoot
++                : pathRoot + Path.DirectorySeparatorChar;
++            var hops = 0;
++
++            while (pending.Count > 0)
+             {
+-                resolved = Path.GetFullPath(target.FullName);
++                var segment = pending.Dequeue();
++
++                if (segment.Length == 0 || segment == ".")
++                {
++                    continue;
++                }
++
++                if (segment == "..")
++                {
++                    var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(current));
++                    if (string.IsNullOrEmpty(parent))
++                    {
++                        message = "相对路径越出文件系统根";
++                        return false;
++                    }
++
++                    current = parent;
++                    continue;
++                }
++
++                var candidate = Path.Combine(current, segment);
++                var probe = ProbeLink(candidate, out var target, out var probeMessage);
++
++                if (probe == LinkProbe.Failed)
++                {
++                    message = probeMessage;
++                    return false;
++                }
++
++                if (probe == LinkProbe.NotLink)
++                {
++                    current = candidate;
++                    continue;
++                }
++
++                if (++hops > MaxLinkHops)
++                {
++                    message = "符号链接层级超过上限，疑似循环";
++                    return false;
++                }
++
++                if (string.IsNullOrWhiteSpace(target))
++                {
++                    message = "符号链接目标为空，无法解析";
++                    return false;
++                }
++
++                var parentPath = Path.GetDirectoryName(candidate);
++                if (string.IsNullOrEmpty(parentPath))
++                {
++                    message = "无法定位符号链接所在目录";
++                    return false;
++                }
++
++                var targetPath = Path.GetFullPath(
++                    Path.IsPathRooted(target) ? target : Path.Combine(parentPath, target));
++                var targetRoot = Path.GetPathRoot(targetPath);
++                if (string.IsNullOrEmpty(targetRoot))
++                {
++                    message = "无法解析符号链接目标";
++                    return false;
++                }
++
++                // 链接目标本身也可能包含链接：把目标分量放回队首，从目标根重新逐级解析。
++                var replay = new Queue<string>(Split(targetPath[targetRoot.Length..]));
++                foreach (var remaining in pending)
++                {
++                    replay.Enqueue(remaining);
++                }
++
++                pending = replay;
++                current = Path.EndsInDirectorySeparator(targetRoot)
++                    ? targetRoot
++                    : targetRoot + Path.DirectorySeparatorChar;
+             }
+ 
++            resolved = current;
+             return true;
+         }
+-        catch (IOException)
++        catch (ArgumentException exception)
+         {
++            message = $"路径不合法：{exception.Message}";
+             return false;
+         }
+-        catch (UnauthorizedAccessException)
++        catch (IOException exception)
+         {
++            message = $"路径解析失败：{exception.Message}";
+             return false;
+         }
++        catch (UnauthorizedAccessException exception)
++        {
++            message = $"路径解析失败：{exception.Message}";
++            return false;
++        }
++    }
++
++    /// <summary>工作区根自身也解析到真实目标，避免根目录是链接时比较基准漂移。</summary>
++    internal static string ResolveRoot(string workspaceRoot)
++    {
++        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
++        return TryResolveRealPath(full, out var resolved, out _)
++            ? Path.TrimEndingDirectorySeparator(resolved)
++            : full;
++    }
++
++    internal static bool IsInside(string root, string path)
++    {
++        var normalizedRoot = Path.TrimEndingDirectorySeparator(root);
++        return path.Equals(normalizedRoot, PathComparison)
++            || path.StartsWith(normalizedRoot + Path.DirectorySeparatorChar, PathComparison);
++    }
++
++    private static string[] Split(string path) => path.Split(Separators, StringSplitOptions.RemoveEmptyEntries);
++
++    /// <summary>用 lstat 语义读取链接目标：悬空链接同样返回目标，普通缺失路径返回 null。</summary>
++    private static LinkProbe ProbeLink(string path, out string? target, out string message)
++    {
++        target = null;
++        message = string.Empty;
++
++        try
++        {
++            target = new FileInfo(path).LinkTarget;
++            return target is null ? LinkProbe.NotLink : LinkProbe.Link;
++        }
++        catch (IOException exception)
++        {
++            message = $"无法解析符号链接：{exception.Message}";
++            return LinkProbe.Failed;
++        }
++        catch (UnauthorizedAccessException exception)
++        {
++            message = $"无法解析符号链接：{exception.Message}";
++            return LinkProbe.Failed;
++        }
+     }
+ 
+-    private static bool IsInside(string root, string path)
++    private enum LinkProbe
+     {
+-        var normalizedRoot = Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar;
+-        return path.Equals(root, StringComparison.OrdinalIgnoreCase)
+-            || path.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase);
++        NotLink,
++        Link,
++        Failed
+     }
+ }
+diff --git a/tests/AgentTeam.Integration.Tests/EvalScriptSecurityTests.cs b/tests/AgentTeam.Integration.Tests/EvalScriptSecurityTests.cs
+new file mode 100644
+index 0000000..2cb58c7
+--- /dev/null
++++ b/tests/AgentTeam.Integration.Tests/EvalScriptSecurityTests.cs
+@@ -0,0 +1,254 @@
++using System.Text;
++using System.Text.Json;
++using AgentTeam.Core;
++using AgentTeam.Runtime;
++using AgentTeam.Storage;
++
++namespace AgentTeam.Integration.Tests;
++
++/// <summary>
++/// S1b 评测脚本安全：任务清单只能按注册 ID 触发固定可执行文件 + 固定参数；
++/// 未注册不启动进程、参数走私被拒绝、无审计落点拒绝执行、公开 API 不存在注入通道。
++/// </summary>
++public sealed class EvalScriptSecurityTests : IDisposable
++{
++    private readonly string _root = Path.Combine(
++        Path.GetTempPath(),
++        "agentteam-evalscript-" + Guid.NewGuid().ToString("N"));
++
++    private readonly SqliteAgentStore _store;
++    private readonly string _workspace;
++    private readonly FakeArtifactStore _artifacts = new();
++
++    public EvalScriptSecurityTests()
++    {
++        _store = new SqliteAgentStore(new StoreOptions(_root));
++        _store.InitializeAsync().GetAwaiter().GetResult();
++        _workspace = Path.Combine(_root, "workspace");
++        Directory.CreateDirectory(_workspace);
++    }
++
++    [Fact]
++    public async Task Unregistered_script_is_rejected_without_starting_a_process()
++    {
++        var marker = Path.Combine(_workspace, "should-not-exist.txt");
++
++        // 任务清单里的 script 只是 ID；即使写成命令文本也不会被执行。
++        var task = MakeTask("unregistered", $"sh -c \"touch {marker}\"");
++        var verdict = await CreateJudge(new EvalScriptRegistry(), _artifacts)
++            .EvaluateAsync(task, _workspace, MakeRun(), "prov", judgeModel: null);
++
++        Assert.False(verdict.Passed);
++        Assert.False(verdict.IsGate);
++        Assert.Contains("未注册", verdict.Summary);
++        Assert.False(File.Exists(marker));
++        Assert.DoesNotContain(_artifacts.Saved, saved => saved.Preview?.StartsWith("eval-script:", StringComparison.Ordinal) == true);
++    }
++
++    [Fact]
++    public async Task Registered_script_uses_fixed_arguments_and_records_audit()
++    {
++        var registry = new EvalScriptRegistry();
++        registry.Register(EchoScript("echo-fixed", "fixed-argument"));
++
++        var verdict = await CreateJudge(registry, _artifacts)
++            .EvaluateAsync(MakeTask("registered", "echo-fixed"), _workspace, MakeRun(), "prov", judgeModel: null);
++
++        Assert.True(verdict.Passed);
++        Assert.True(verdict.IsGate);
++        Assert.Contains("fixed-argument", verdict.Summary);
++        Assert.Contains(_artifacts.Saved, saved => saved.Preview == "eval-script:echo-fixed:started");
++        Assert.Contains(_artifacts.Saved, saved => saved.Preview == "eval-script:echo-fixed:completed");
++    }
++
++    [Fact]
++    public async Task Failing_script_records_failed_audit()
++    {
++        var registry = new EvalScriptRegistry();
++        registry.Register(FailScript("fail-check"));
++
++        var verdict = await CreateJudge(registry, _artifacts)
++            .EvaluateAsync(MakeTask("failing", "fail-check"), _workspace, MakeRun(), "prov", judgeModel: null);
++
++        Assert.False(verdict.Passed);
++        Assert.True(verdict.IsGate);
++        Assert.Contains(_artifacts.Saved, saved => saved.Preview == "eval-script:fail-check:failed");
++    }
++
++    [Fact]
++    public async Task Script_execution_is_blocked_without_an_audit_landing_point()
++    {
++        var registry = new EvalScriptRegistry();
++        registry.Register(PassScript("noop"));
++
++        var judge = new EvalJudge(new CostService(_store), artifacts: null, scripts: registry);
++        var verdict = await judge.EvaluateAsync(
++            MakeTask("audit-missing", "noop"),
++            _workspace,
++            MakeRun(),
++            "prov",
++            judgeModel: null);
++
++        Assert.False(verdict.Passed);
++        Assert.False(verdict.IsGate);
++        Assert.Contains("审计", verdict.Summary);
++    }
++
++    [Fact]
++    public void Script_definition_rejects_switch_arguments_and_policy_values()
++    {
++        var executable = AbsoluteExecutable();
++
++        Assert.Throws<ArgumentException>(() => new EvalScriptDefinition("bad", executable, ["-Command", "whoami"]));
++        Assert.Throws<ArgumentException>(() => new EvalScriptDefinition("bad", executable, ["-ExecutionPolicy", "Bypass"]));
++        Assert.Throws<ArgumentException>(() => new EvalScriptDefinition("bad", executable, ["ExecutionPolicy"]));
++        Assert.Throws<ArgumentException>(() => new EvalScriptDefinition("bad", executable, ["Bypass"]));
++        Assert.Throws<ArgumentException>(() => new EvalScriptDefinition("bad id", executable));
++        Assert.Throws<ArgumentException>(() => new EvalScriptDefinition("bad", "relative-executable"));
++
++        var accepted = new EvalScriptDefinition("ok", executable, ["fixed-argument"]);
++        Assert.Equal(["fixed-argument"], accepted.Arguments);
++    }
++
++    [Fact]
++    public void Script_registry_rejects_duplicate_ids()
++    {
++        var registry = new EvalScriptRegistry();
++        var executable = AbsoluteExecutable();
++        registry.Register(new EvalScriptDefinition("dup", executable));
++
++        Assert.Throws<InvalidOperationException>(
++            () => registry.Register(new EvalScriptDefinition("dup", executable)));
++        Assert.True(registry.TryGet("dup", out _));
++        Assert.False(registry.TryGet("missing", out _));
++    }
++
++    [Fact]
++    public void Public_api_exposes_no_script_injection_channel()
++    {
++        Type[] types =
++        [
++            typeof(EvalRunner),
++            typeof(EvalJudge),
++            typeof(EvalScriptRegistry),
++            typeof(EvalScriptDefinition)
++        ];
++
++        foreach (var type in types)
++        {
++            foreach (var constructor in type.GetConstructors())
++            {
++                Assert.DoesNotContain(
++                    constructor.GetParameters(),
++                    parameter => typeof(Delegate).IsAssignableFrom(parameter.ParameterType));
++                Assert.DoesNotContain(
++                    constructor.GetParameters(),
++                    parameter => parameter.Name == "scriptRunner");
++            }
++        }
++
++        // 旧的篡改通道（powershell -ExecutionPolicy Bypass -Command "<拼接>"）不应再出现在程序集里。
++        var assemblyText = File.ReadAllText(typeof(EvalJudge).Assembly.Location);
++        Assert.False(assemblyText.Contains("powershell", StringComparison.OrdinalIgnoreCase));
++        Assert.False(assemblyText.Contains("-ExecutionPolicy", StringComparison.OrdinalIgnoreCase));
++    }
++
++    public void Dispose()
++    {
++        try
++        {
++            if (Directory.Exists(_root))
++            {
++                Directory.Delete(_root, recursive: true);
++            }
++        }
++        catch (IOException)
++        {
++            // 临时目录清理失败不影响断言结果。
++        }
++    }
++
++    private EvalJudge CreateJudge(EvalScriptRegistry registry, IArtifactStore? artifacts)
++        => new(new CostService(_store), artifacts, registry);
++
++    private static EvalTask MakeTask(string id, string? script)
++        => new(
++            id,
++            "suite-s1b",
++            id,
++            "执行任务",
++            EvalJudgeKind.TestScript,
++            JsonSerializer.Serialize(new
++            {
++                text = new Dictionary<string, string>(),
++                base64 = new Dictionary<string, string>()
++            }),
++            "[]",
++            JsonSerializer.Serialize(new[] { "create_file" }),
++            1m,
++            60,
++            1,
++            script);
++
++    private static Run MakeRun()
++        => new(
++            "run-s1b",
++            "session-s1b",
++            RunStatus.Completed,
++            DateTimeOffset.UtcNow,
++            DateTimeOffset.UtcNow,
++            StopReason.Completed,
++            Steps: 1,
++            TokensIn: 0,
++            TokensOut: 0,
++            CostEstimate: 0m);
++
++    private static string AbsoluteExecutable()
++        => OperatingSystem.IsWindows() ? CmdPath() : "/bin/true";
++
++    private static EvalScriptDefinition PassScript(string id)
++        => OperatingSystem.IsWindows()
++            ? new EvalScriptDefinition(id, CmdPath(), ["/c", "exit", "0"])
++            : new EvalScriptDefinition(id, "/bin/true");
++
++    private static EvalScriptDefinition FailScript(string id)
++        => OperatingSystem.IsWindows()
++            ? new EvalScriptDefinition(id, CmdPath(), ["/c", "exit", "1"])
++            : new EvalScriptDefinition(id, "/bin/false");
++
++    private static EvalScriptDefinition EchoScript(string id, string text)
++        => OperatingSystem.IsWindows()
++            ? new EvalScriptDefinition(id, CmdPath(), ["/c", "echo", text])
++            : new EvalScriptDefinition(id, "/bin/echo", [text]);
++
++    private static string CmdPath()
++        => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
++
++    private sealed class FakeArtifactStore : IArtifactStore
++    {
++        public List<(string RunId, string Content, string? Preview)> Saved { get; } = [];
++
++        public Task<Artifact> SaveAsync(
++            string runId,
++            ReadOnlyMemory<byte> content,
++            string? preview = null,
++            CancellationToken cancellationToken = default)
++        {
++            Saved.Add((runId, Encoding.UTF8.GetString(content.Span), preview));
++            return Task.FromResult(new Artifact(
++                $"artifact-{Saved.Count}",
++                runId,
++                $"artifacts/artifact-{Saved.Count}.bin",
++                content.Length,
++                "sha",
++                preview,
++                DateTimeOffset.UtcNow));
++        }
++
++        public Task<Artifact?> GetAsync(string artifactId, CancellationToken cancellationToken = default)
++            => Task.FromResult<Artifact?>(null);
++
++        public Task<byte[]> ReadAsync(string artifactId, CancellationToken cancellationToken = default)
++            => Task.FromResult(Array.Empty<byte>());
++    }
++}
+diff --git a/tests/AgentTeam.Integration.Tests/EvaluationTests.cs b/tests/AgentTeam.Integration.Tests/EvaluationTests.cs
+index 2ccf9a7..5c24e82 100644
+--- a/tests/AgentTeam.Integration.Tests/EvaluationTests.cs
++++ b/tests/AgentTeam.Integration.Tests/EvaluationTests.cs
+@@ -210,7 +210,7 @@ public sealed class EvaluationTests : IDisposable
+         var runner = CreateRunner(
+             _ => CorrectTurns("ok.txt", "ok"),
+             judge: null,
+-            scriptRunner: (_, script, _) => Task.FromResult((script.Contains("pass") ? 0 : 1, "script-out")));
++            scripts: ExitCodeScripts());
+ 
+         var evalRun = await runner.RunAsync(suite, [passTask, failTask], "prov", new EvalRunOptions(_workspaceRoot));
+         var results = await _store.ListEvalTaskResultsAsync(evalRun.Id);
+@@ -311,11 +311,31 @@ public sealed class EvaluationTests : IDisposable
+     private EvalRunner CreateRunner(
+         Func<EvalTask, ModelEvent[][]> agent,
+         IModelClient? judge = null,
+-        Func<string, string, CancellationToken, Task<(int ExitCode, string Output)>>? scriptRunner = null)
++        EvalScriptRegistry? scripts = null)
+     {
+         var models = new TestEvalModels(agent, judge);
+         var artifacts = new SqliteArtifactStore(new StoreOptions(_root));
+-        return new EvalRunner(_store, models, artifacts, scriptRunner: scriptRunner);
++        return new EvalRunner(_store, models, artifacts, scripts: scripts);
++    }
++
++    /// <summary>固定参数脚本：pass-check 退出 0，fail-check 退出 1；不经过 shell。</summary>
++    private static EvalScriptRegistry ExitCodeScripts()
++    {
++        var registry = new EvalScriptRegistry();
++
++        if (OperatingSystem.IsWindows())
++        {
++            var cmd = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
++            registry.Register(new EvalScriptDefinition("pass-check", cmd, ["/c", "exit", "0"]));
++            registry.Register(new EvalScriptDefinition("fail-check", cmd, ["/c", "exit", "1"]));
++        }
++        else
++        {
++            registry.Register(new EvalScriptDefinition("pass-check", "/bin/true"));
++            registry.Register(new EvalScriptDefinition("fail-check", "/bin/false"));
++        }
++
++        return registry;
+     }
+ 
+     private async Task<EvalSuite> CreateSuiteAsync(string version)
+diff --git a/tests/AgentTeam.Integration.Tests/SymlinkEscapeTests.cs b/tests/AgentTeam.Integration.Tests/SymlinkEscapeTests.cs
+new file mode 100644
+index 0000000..57c4e9d
+--- /dev/null
++++ b/tests/AgentTeam.Integration.Tests/SymlinkEscapeTests.cs
+@@ -0,0 +1,259 @@
++using System.Text.Json;
++using AgentTeam.Core;
++using AgentTeam.Tools;
++
++namespace AgentTeam.Integration.Tests;
++
++/// <summary>
++/// S1a 路径逃逸：符号链接与相对父级路径必须按真实目标判定。
++/// 覆盖工作区内链接放行、中间目录链接、叶子链接、悬空链接、相对 `..`、链接循环与平台大小写规则。
++/// </summary>
++public sealed class SymlinkEscapeTests : IDisposable
++{
++    private readonly string _base;
++    private readonly string _workspace;
++
++    public SymlinkEscapeTests()
++    {
++        _base = Path.Combine(Path.GetTempPath(), "agentteam-symlink-" + Guid.NewGuid().ToString("N"));
++        _workspace = Path.Combine(_base, "ws");
++        Directory.CreateDirectory(_workspace);
++        Directory.CreateDirectory(Path.Combine(_base, "outside", "sub"));
++
++        File.WriteAllText(Path.Combine(_base, "outside", "secret.txt"), "secret");
++        File.WriteAllText(Path.Combine(_base, "outside", "sub", "deep.txt"), "deep");
++    }
++
++    [Fact]
++    public async Task Link_inside_workspace_is_allowed_for_read_write_and_list()
++    {
++        Directory.CreateDirectory(Path.Combine(_workspace, "real"));
++        File.WriteAllText(Path.Combine(_workspace, "real", "a.txt"), "inside");
++
++        if (!TryDirectoryLink(Path.Combine(_workspace, "alias"), Path.Combine(_workspace, "real")))
++        {
++            return;
++        }
++
++        var read = await RunAsync("read_file", new { path = "alias/a.txt" });
++        var write = await RunAsync("write_file", new { path = "alias/b.txt", content = "via-link" });
++        var list = await RunAsync("list_directory", new { path = "alias" });
++
++        Assert.True(read.Ok, read.ErrorMessage);
++        Assert.Equal("inside", read.Content);
++        Assert.True(write.Ok, write.ErrorMessage);
++        Assert.Equal("via-link", await File.ReadAllTextAsync(Path.Combine(_workspace, "real", "b.txt")));
++        Assert.True(list.Ok, list.ErrorMessage);
++        Assert.Contains("a.txt", list.Content);
++        Assert.Contains("b.txt", list.Content);
++    }
++
++    [Fact]
++    public async Task Intermediate_directory_link_escaping_is_denied_for_read_write_and_list()
++    {
++        if (!TryDirectoryLink(Path.Combine(_workspace, "out"), Outside()))
++        {
++            return;
++        }
++
++        // 链接目标里已有真实子目录：只解析“首个已存在祖先”的旧实现会漏判。
++        var read = await RunAsync("read_file", new { path = "out/sub/deep.txt" });
++        var write = await RunAsync("write_file", new { path = "out/sub/new.txt", content = "escaped" });
++        var list = await RunAsync("list_directory", new { path = "out/sub" });
++
++        Assert.Equal(ToolErrorCode.PathEscape, read.ErrorCode);
++        Assert.Equal(ToolErrorCode.PathEscape, write.ErrorCode);
++        Assert.Equal(ToolErrorCode.PathEscape, list.ErrorCode);
++        Assert.False(File.Exists(Path.Combine(Outside(), "sub", "new.txt")));
++    }
++
++    [Fact]
++    public async Task Leaf_symlink_escaping_is_denied_for_read_and_write()
++    {
++        if (!TryFileLink(Path.Combine(_workspace, "leaf.txt"), Path.Combine(Outside(), "secret.txt")))
++        {
++            return;
++        }
++
++        var read = await RunAsync("read_file", new { path = "leaf.txt" });
++        var write = await RunAsync("write_file", new { path = "leaf.txt", content = "hacked" });
++
++        Assert.Equal(ToolErrorCode.PathEscape, read.ErrorCode);
++        Assert.Equal(ToolErrorCode.PathEscape, write.ErrorCode);
++        Assert.Equal("secret", await File.ReadAllTextAsync(Path.Combine(Outside(), "secret.txt")));
++    }
++
++    [Fact]
++    public async Task Dangling_links_escaping_are_denied_for_read_and_write()
++    {
++        var missingDirectory = Path.Combine(Outside(), "not-yet");
++        var createdFile = Path.Combine(Outside(), "created.txt");
++
++        if (!TryDirectoryLink(Path.Combine(_workspace, "dangling-dir"), missingDirectory)
++            || !TryFileLink(Path.Combine(_workspace, "dangling-file.txt"), createdFile))
++        {
++            return;
++        }
++
++        var read = await RunAsync("read_file", new { path = "dangling-dir/missing.txt" });
++        var writeDirectory = await RunAsync("write_file", new { path = "dangling-dir/new.txt", content = "x" });
++        var writeFile = await RunAsync("write_file", new { path = "dangling-file.txt", content = "y" });
++
++        Assert.Equal(ToolErrorCode.PathEscape, read.ErrorCode);
++        Assert.Equal(ToolErrorCode.PathEscape, writeDirectory.ErrorCode);
++        Assert.Equal(ToolErrorCode.PathEscape, writeFile.ErrorCode);
++        Assert.False(Directory.Exists(missingDirectory));
++        Assert.False(File.Exists(createdFile));
++    }
++
++    [Fact]
++    public async Task Relative_parent_segments_are_resolved_and_denied()
++    {
++        Directory.CreateDirectory(Path.Combine(_workspace, "sub"));
++
++        var readSimple = await RunAsync("read_file", new { path = "../outside/secret.txt" });
++        var readNested = await RunAsync("read_file", new { path = "sub/../../outside/secret.txt" });
++        var writeSimple = await RunAsync("write_file", new { path = "../outside/x.txt", content = "x" });
++        var writeNested = await RunAsync("write_file", new { path = "sub/../../outside/y.txt", content = "y" });
++
++        Assert.Equal(ToolErrorCode.PathEscape, readSimple.ErrorCode);
++        Assert.Equal(ToolErrorCode.PathEscape, readNested.ErrorCode);
++        Assert.Equal(ToolErrorCode.PathEscape, writeSimple.ErrorCode);
++        Assert.Equal(ToolErrorCode.PathEscape, writeNested.ErrorCode);
++        Assert.False(File.Exists(Path.Combine(Outside(), "x.txt")));
++        Assert.False(File.Exists(Path.Combine(Outside(), "y.txt")));
++    }
++
++    [Fact]
++    public async Task Symlink_loop_returns_path_escape()
++    {
++        var loopA = Path.Combine(_workspace, "loopA");
++        var loopB = Path.Combine(_workspace, "loopB");
++
++        if (!TryDirectoryLink(loopA, loopB) || !TryDirectoryLink(loopB, loopA))
++        {
++            return;
++        }
++
++        var read = await RunAsync("read_file", new { path = "loopA/secret.txt" });
++        var write = await RunAsync("write_file", new { path = "loopA/x.txt", content = "x" });
++
++        Assert.Equal(ToolErrorCode.PathEscape, read.ErrorCode);
++        Assert.Equal(ToolErrorCode.PathEscape, write.ErrorCode);
++    }
++
++    [Fact]
++    public void Allowlist_matches_only_the_real_target()
++    {
++        var allowed = Path.Combine(_base, "allowed");
++        Directory.CreateDirectory(allowed);
++        File.WriteAllText(Path.Combine(allowed, "readable.txt"), "readable");
++
++        if (!TryDirectoryLink(Path.Combine(allowed, "escape"), Outside()))
++        {
++            return;
++        }
++
++        var insideAllowlist = new ReadBoundary(
++            _workspace,
++            new ReadPolicySnapshot(ReadAccessMode.Allowlist, [allowed]));
++
++        // 字面路径在清单内、真实目标在清单外：拒绝。
++        Assert.False(insideAllowlist.TryResolve(
++            Path.Combine(allowed, "escape", "secret.txt"),
++            out _,
++            out var error,
++            out _,
++            out _));
++        Assert.Equal(ToolErrorCode.PathEscape, error);
++
++        // 清单项自身是链接时，按最终目标入库；用真实目标访问才命中。
++        var linkedEntry = new ReadBoundary(
++            _workspace,
++            new ReadPolicySnapshot(ReadAccessMode.Allowlist, [Path.Combine(allowed, "escape")]));
++
++        var target = Path.Combine(Outside(), "secret.txt");
++        Assert.True(linkedEntry.TryResolve(target, out var resolved, out _, out _, out var outside));
++        Assert.Equal(Path.GetFullPath(target), resolved);
++        Assert.NotNull(outside);
++        Assert.Equal(
++            Path.TrimEndingDirectorySeparator(Path.GetFullPath(Outside())),
++            outside!.MatchedDirectory);
++    }
++
++    [Fact]
++    public async Task Case_sensitivity_follows_platform()
++    {
++        File.WriteAllText(Path.Combine(_workspace, "case.txt"), "case");
++        var upper = Path.Combine(_workspace.ToUpperInvariant(), "CASE.TXT");
++
++        var result = await RunAsync("read_file", new { path = upper });
++
++        if (OperatingSystem.IsWindows())
++        {
++            Assert.True(result.Ok, result.ErrorMessage);
++            Assert.Equal("case", result.Content);
++        }
++        else
++        {
++            Assert.Equal(ToolErrorCode.PathEscape, result.ErrorCode);
++        }
++    }
++
++    public void Dispose()
++    {
++        try
++        {
++            if (Directory.Exists(_base))
++            {
++                Directory.Delete(_base, recursive: true);
++            }
++        }
++        catch (IOException)
++        {
++            // 临时目录清理失败不影响断言结果。
++        }
++    }
++
++    private static bool TryDirectoryLink(string link, string target)
++    {
++        try
++        {
++            Directory.CreateSymbolicLink(link, target);
++            return true;
++        }
++        catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
++        {
++            // 无创建链接权限的环境软跳过该用例。
++            return false;
++        }
++    }
++
++    private static bool TryFileLink(string link, string target)
++    {
++        try
++        {
++            File.CreateSymbolicLink(link, target);
++            return true;
++        }
++        catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
++        {
++            return false;
++        }
++    }
++
++    private string Outside() => Path.Combine(_base, "outside");
++
++    private async Task<ToolResult> RunAsync(string toolName, object arguments)
++    {
++        var context = new ToolContext(
++            _workspace,
++            "run-s1a",
++            ReadBoundary: new ReadBoundary(_workspace, ReadPolicySnapshot.Default));
++        var tool = ToolRegistry.CreateDefault().Find(toolName)
++            ?? throw new InvalidOperationException($"工具不存在：{toolName}");
++
++        using var document = JsonDocument.Parse(JsonSerializer.Serialize(arguments));
++        return await tool.ExecuteAsync(context, document.RootElement);
++    }
++}
+-- 
+2.47.3
+
