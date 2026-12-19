@@ -30,10 +30,9 @@ public sealed class SymlinkEscapeTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_workspace, "real"));
         File.WriteAllText(Path.Combine(_workspace, "real", "a.txt"), "inside");
 
-        if (!TryDirectoryLink(Path.Combine(_workspace, "alias"), Path.Combine(_workspace, "real")))
-        {
-            return;
-        }
+        SymbolicLinkSupport.CreateDirectoryLink(
+            Path.Combine(_workspace, "alias"),
+            Path.Combine(_workspace, "real"));
 
         var read = await RunAsync("read_file", new { path = "alias/a.txt" });
         var write = await RunAsync("write_file", new { path = "alias/b.txt", content = "via-link" });
@@ -51,10 +50,7 @@ public sealed class SymlinkEscapeTests : IDisposable
     [Fact]
     public async Task Intermediate_directory_link_escaping_is_denied_for_read_write_and_list()
     {
-        if (!TryDirectoryLink(Path.Combine(_workspace, "out"), Outside()))
-        {
-            return;
-        }
+        SymbolicLinkSupport.CreateDirectoryLink(Path.Combine(_workspace, "out"), Outside());
 
         // 链接目标里已有真实子目录：只解析“首个已存在祖先”的旧实现会漏判。
         var read = await RunAsync("read_file", new { path = "out/sub/deep.txt" });
@@ -70,10 +66,9 @@ public sealed class SymlinkEscapeTests : IDisposable
     [Fact]
     public async Task Leaf_symlink_escaping_is_denied_for_read_and_write()
     {
-        if (!TryFileLink(Path.Combine(_workspace, "leaf.txt"), Path.Combine(Outside(), "secret.txt")))
-        {
-            return;
-        }
+        SymbolicLinkSupport.CreateFileLink(
+            Path.Combine(_workspace, "leaf.txt"),
+            Path.Combine(Outside(), "secret.txt"));
 
         var read = await RunAsync("read_file", new { path = "leaf.txt" });
         var write = await RunAsync("write_file", new { path = "leaf.txt", content = "hacked" });
@@ -89,11 +84,8 @@ public sealed class SymlinkEscapeTests : IDisposable
         var missingDirectory = Path.Combine(Outside(), "not-yet");
         var createdFile = Path.Combine(Outside(), "created.txt");
 
-        if (!TryDirectoryLink(Path.Combine(_workspace, "dangling-dir"), missingDirectory)
-            || !TryFileLink(Path.Combine(_workspace, "dangling-file.txt"), createdFile))
-        {
-            return;
-        }
+        SymbolicLinkSupport.CreateDirectoryLink(Path.Combine(_workspace, "dangling-dir"), missingDirectory);
+        SymbolicLinkSupport.CreateFileLink(Path.Combine(_workspace, "dangling-file.txt"), createdFile);
 
         var read = await RunAsync("read_file", new { path = "dangling-dir/missing.txt" });
         var writeDirectory = await RunAsync("write_file", new { path = "dangling-dir/new.txt", content = "x" });
@@ -130,10 +122,8 @@ public sealed class SymlinkEscapeTests : IDisposable
         var loopA = Path.Combine(_workspace, "loopA");
         var loopB = Path.Combine(_workspace, "loopB");
 
-        if (!TryDirectoryLink(loopA, loopB) || !TryDirectoryLink(loopB, loopA))
-        {
-            return;
-        }
+        SymbolicLinkSupport.CreateDirectoryLink(loopA, loopB);
+        SymbolicLinkSupport.CreateDirectoryLink(loopB, loopA);
 
         var read = await RunAsync("read_file", new { path = "loopA/secret.txt" });
         var write = await RunAsync("write_file", new { path = "loopA/x.txt", content = "x" });
@@ -149,10 +139,7 @@ public sealed class SymlinkEscapeTests : IDisposable
         Directory.CreateDirectory(allowed);
         File.WriteAllText(Path.Combine(allowed, "readable.txt"), "readable");
 
-        if (!TryDirectoryLink(Path.Combine(allowed, "escape"), Outside()))
-        {
-            return;
-        }
+        SymbolicLinkSupport.CreateDirectoryLink(Path.Combine(allowed, "escape"), Outside());
 
         var insideAllowlist = new ReadBoundary(
             _workspace,
@@ -212,33 +199,6 @@ public sealed class SymlinkEscapeTests : IDisposable
         catch (IOException)
         {
             // 临时目录清理失败不影响断言结果。
-        }
-    }
-
-    private static bool TryDirectoryLink(string link, string target)
-    {
-        try
-        {
-            Directory.CreateSymbolicLink(link, target);
-            return true;
-        }
-        catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
-        {
-            // 无创建链接权限的环境软跳过该用例。
-            return false;
-        }
-    }
-
-    private static bool TryFileLink(string link, string target)
-    {
-        try
-        {
-            File.CreateSymbolicLink(link, target);
-            return true;
-        }
-        catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
-        {
-            return false;
         }
     }
 
