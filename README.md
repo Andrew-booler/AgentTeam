@@ -25,7 +25,10 @@
 │   ├── roadmap.md            #   阶段计划与完成标准
 │   ├── adr/                  #   架构决策记录
 │   ├── testing/              #   测试策略与执行记录
+│   ├── eval/                 #   评测任务清单、判定器与报告说明
 │   ├── research/             #   专题调研与评估报告
+│   ├── knowledge/            #   知识管理方案与讨论纪要
+│   ├── reviews/              #   文档/设计纠偏与评审记录
 │   └── 实施记录/             #   按周记录实际改动与遗留问题
 ├── README.md
 └── .gitignore
@@ -40,7 +43,7 @@
 | [项目说明](docs/项目说明.md) | 这个项目要做什么、不做什么 |
 | [需求说明](docs/需求说明.md) | 单 Agent 闭环的范围、功能需求与可验收标准 |
 | [技术选型](docs/技术选型.md) | 语言、UI 框架、模型接入与打包方式的决策结论 |
-| [ADR 索引](docs/adr/README.md) | 8 条已定决策的背景、理由、影响面与取代关系 |
+| [ADR 索引](docs/adr/README.md) | 9 条已定决策的背景、理由、影响面与取代关系 |
 | [开工前决策清单](docs/开工前决策清单.md) | 写代码前必须敲定的事项与可延后事项的触发条件 |
 | [总架构设计](docs/总架构设计.md) | 分层结构、执行循环流程、多 Agent 扩展边界 |
 | [契约评审材料](docs/契约评审材料.md) | v1 领域契约的评审结论与落地方式 |
@@ -51,7 +54,9 @@
 | [roadmap](docs/roadmap.md) | 阶段目标、顺序与完成标准 |
 | [测试策略](docs/testing/测试策略.md) | 测试层次、模拟边界与覆盖映射 |
 | [测试执行记录](docs/testing/测试执行记录.md) | 真实执行过的命令与结果台账 |
+| [评测说明](docs/eval/README.md) | 评测任务格式、判定器优先级、重复执行与报告 |
 | [实施记录 2026-W51](docs/实施记录/2026-W51.md) | 初始化阶段的改动与遗留问题 |
+| [2026-12-19 文档纠偏](docs/reviews/2026-12-19-docs-correction.md) | 本轮按实际代码纠正的文档事实、待确认项与未处理项 |
 | [凭据管理说明](docs/凭据管理说明.md) | Windows 凭据管理器的写入、校验与删除 |
 
 ## 快速开始
@@ -63,7 +68,7 @@ dotnet build AgentTeam.slnx -c Debug --nologo
 dotnet test AgentTeam.slnx -c Debug --nologo --no-build --verbosity minimal
 ```
 
-CLI 运行需要先写入凭据，参数见 [开发指南 §5](docs/开发指南.md#5-cli-运行)。
+桌面端（需 Windows 图形会话）：`dotnet run --project src/AgentTeam.App -c Debug --no-build`。CLI 运行需要先写入凭据，参数见 [开发指南 §5](docs/开发指南.md#5-cli-运行)。
 
 ## 约定
 
