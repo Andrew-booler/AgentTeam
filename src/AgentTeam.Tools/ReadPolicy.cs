@@ -246,7 +246,7 @@ public sealed class ReadPolicyService
             throw new DirectoryNotFoundException($"只读目录不存在：{full}");
         }
 
-        return WorkspacePathResolver.TryResolveFinalTarget(full, out var resolved)
+        return WorkspacePathResolver.TryResolveRealPath(full, out var resolved)
             ? Path.TrimEndingDirectorySeparator(resolved)
             : full;
     }
@@ -254,7 +254,8 @@ public sealed class ReadPolicyService
 
 /// <summary>
 /// 读取边界：工作区内始终可读；工作区外按档位判定。
-/// 路径先规范化，再解析已存在祖先的符号链接最终目标，防止借链接绕过。
+/// 路径逐级解析每个分量的真实目标（含中间目录链接、叶子链接、悬空链接与 <c>..</c>），
+/// 工作区判定与 Allowlist 匹配都只看真实目标，不认字面路径。
 /// </summary>
 public sealed class ReadBoundary
 {
@@ -264,11 +265,11 @@ public sealed class ReadBoundary
 
     public ReadBoundary(string workspaceRoot, ReadPolicySnapshot policy)
     {
-        _root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
+        _root = WorkspacePathResolver.ResolveRoot(workspaceRoot);
         _mode = policy.Mode;
         _allowed = policy.AllowlistDirectories
             .Select(NormalizeAllowlistEntry)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(StringComparer.FromComparison(WorkspacePathResolver.PathComparison))
             .ToArray();
     }
 
@@ -296,26 +297,19 @@ public sealed class ReadBoundary
         }
 
         var combined = Path.IsPathRooted(rawPath)
-            ? Path.GetFullPath(rawPath)
-            : Path.GetFullPath(Path.Combine(_root, rawPath));
+            ? rawPath
+            : Path.Combine(_root, rawPath);
 
-        if (!WorkspacePathResolver.TryResolveFinalTarget(combined, out var resolved))
+        if (!WorkspacePathResolver.TryResolveRealPath(combined, out var resolved, out var resolveMessage))
         {
             error = ToolErrorCode.PathEscape;
-            message = "无法解析路径的最终目标";
+            message = resolveMessage.Length == 0 ? "无法解析路径的最终目标" : resolveMessage;
             return false;
         }
 
-        if (IsInside(_root, combined))
+        if (WorkspacePathResolver.IsInside(_root, resolved))
         {
-            if (!IsInside(_root, resolved))
-            {
-                error = ToolErrorCode.PathEscape;
-                message = "路径通过符号链接指向工作区外";
-                return false;
-            }
-
-            fullPath = combined;
+            fullPath = resolved;
             return true;
         }
 
@@ -328,7 +322,7 @@ public sealed class ReadBoundary
 
             case ReadAccessMode.Allowlist:
                 var matched = _allowed.FirstOrDefault(
-                    directory => IsInside(directory, resolved) || IsInside(directory, combined));
+                    directory => WorkspacePathResolver.IsInside(directory, resolved));
 
                 if (matched is null)
                 {
@@ -337,13 +331,13 @@ public sealed class ReadBoundary
                     return false;
                 }
 
-                outside = new OutsideReadRecord(combined, _mode, matched);
-                fullPath = combined;
+                outside = new OutsideReadRecord(resolved, _mode, matched);
+                fullPath = resolved;
                 return true;
 
             case ReadAccessMode.AllowAll:
-                outside = new OutsideReadRecord(combined, _mode, MatchedDirectory: null);
-                fullPath = combined;
+                outside = new OutsideReadRecord(resolved, _mode, MatchedDirectory: null);
+                fullPath = resolved;
                 return true;
 
             default:
@@ -353,20 +347,15 @@ public sealed class ReadBoundary
         }
     }
 
-    public bool IsInsideWorkspace(string path) => IsInside(_root, Path.GetFullPath(path));
+    public bool IsInsideWorkspace(string path)
+        => WorkspacePathResolver.TryResolveRealPath(path, out var resolved)
+            && WorkspacePathResolver.IsInside(_root, resolved);
 
     private static string NormalizeAllowlistEntry(string directory)
     {
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
-        return WorkspacePathResolver.TryResolveFinalTarget(full, out var resolved)
+        return WorkspacePathResolver.TryResolveRealPath(full, out var resolved)
             ? Path.TrimEndingDirectorySeparator(resolved)
             : full;
-    }
-
-    private static bool IsInside(string root, string path)
-    {
-        var normalizedRoot = Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar;
-        return path.Equals(root, StringComparison.OrdinalIgnoreCase)
-            || path.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase);
     }
 }

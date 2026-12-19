@@ -193,16 +193,21 @@ public sealed class EvalJudge
 
     private readonly IArtifactStore? _artifacts;
     private readonly CostService _costs;
-    private readonly Func<string, string, CancellationToken, Task<(int ExitCode, string Output)>> _scriptRunner;
+    private readonly EvalScriptRegistry _scripts;
+    private readonly IEvalScriptAuditSink? _audit;
+    private readonly TimeProvider _timeProvider;
 
     public EvalJudge(
         CostService costs,
         IArtifactStore? artifacts = null,
-        Func<string, string, CancellationToken, Task<(int ExitCode, string Output)>>? scriptRunner = null)
+        EvalScriptRegistry? scripts = null,
+        TimeProvider? timeProvider = null)
     {
         _costs = costs;
         _artifacts = artifacts;
-        _scriptRunner = scriptRunner ?? RunPowerShellAsync;
+        _scripts = scripts ?? EvalScriptRegistry.Empty;
+        _audit = artifacts is null ? null : new ArtifactEvalScriptAuditSink(artifacts);
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public async Task<EvalVerdict> EvaluateAsync(
@@ -347,12 +352,107 @@ public sealed class EvalJudge
         Run run,
         CancellationToken cancellationToken)
     {
-        var (exitCode, output) = await _scriptRunner(workspace, task.Script!, cancellationToken)
-            .ConfigureAwait(false);
-        var summary = $"脚本退出码 {exitCode}；输出：{Truncate(output, 600)}";
+        // 只认注册表里的 ID：未注册不启动进程，直接降级为参考失败。
+        if (!_scripts.TryGet(task.Script, out var definition))
+        {
+            return new EvalVerdict(
+                false,
+                EvalJudgeKind.TestScript,
+                IsGate: false,
+                $"测试脚本未注册：{task.Script}（未启动进程，记为参考失败）");
+        }
+
+        if (!await TryAuditAsync(
+                run.Id,
+                definition.Id,
+                "started",
+                exitCode: null,
+                $"可执行文件 {definition.ExecutablePath}",
+                cancellationToken).ConfigureAwait(false))
+        {
+            return new EvalVerdict(
+                false,
+                EvalJudgeKind.TestScript,
+                IsGate: false,
+                "缺少测试脚本审计落点，拒绝执行脚本（记为参考失败）");
+        }
+
+        int exitCode;
+        string output;
+
+        try
+        {
+            (exitCode, output) = await EvalScriptExecutor
+                .RunAsync(definition, workspace, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            await TryAuditAsync(
+                run.Id,
+                definition.Id,
+                "failed",
+                exitCode: null,
+                exception.Message,
+                CancellationToken.None).ConfigureAwait(false);
+
+            return new EvalVerdict(
+                false,
+                EvalJudgeKind.TestScript,
+                IsGate: false,
+                $"测试脚本执行失败：{exception.Message}（记为参考失败）");
+        }
+
+        var ended = await TryAuditAsync(
+            run.Id,
+            definition.Id,
+            exitCode == 0 ? "completed" : "failed",
+            exitCode,
+            Truncate(output, 300),
+            CancellationToken.None).ConfigureAwait(false);
+
+        var summary = $"脚本 {definition.Id} 退出码 {exitCode}；输出：{Truncate(output, 600)}";
+        if (!ended)
+        {
+            summary += "（结束审计写入失败）";
+        }
+
         var outputRef = await SaveRawAsync(run.Id, task.Id, "testscript", output, CancellationToken.None)
             .ConfigureAwait(false);
         return new EvalVerdict(exitCode == 0, EvalJudgeKind.TestScript, IsGate: true, summary, outputRef);
+    }
+
+    /// <summary>写一条脚本审计；没有落点或写入失败都返回 false，调用方据此拒绝执行或降级。</summary>
+    private async Task<bool> TryAuditAsync(
+        string runId,
+        string scriptId,
+        string phase,
+        int? exitCode,
+        string detail,
+        CancellationToken cancellationToken)
+    {
+        if (_audit is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            await _audit.RecordAsync(
+                new EvalScriptAuditRecord(
+                    runId,
+                    scriptId,
+                    phase,
+                    exitCode,
+                    detail,
+                    _timeProvider.GetUtcNow()),
+                cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     private async Task<EvalVerdict> EvaluateWithModelAsync(
@@ -521,32 +621,6 @@ public sealed class EvalJudge
         {
             return null;
         }
-    }
-
-    private static async Task<(int ExitCode, string Output)> RunPowerShellAsync(
-        string workspace,
-        string script,
-        CancellationToken cancellationToken)
-    {
-        var escaped = script.Replace("\"", "\\\"");
-        var info = new ProcessStartInfo(
-            "powershell",
-            $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{escaped}\"")
-        {
-            WorkingDirectory = workspace,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-
-        using var process = Process.Start(info)
-            ?? throw new InvalidOperationException("无法启动测试脚本进程");
-
-        var stdout = await process.StandardOutput.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
-        var stderr = await process.StandardError.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
-        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-        return (process.ExitCode, stdout + stderr);
     }
 
     private static string Normalize(string text)

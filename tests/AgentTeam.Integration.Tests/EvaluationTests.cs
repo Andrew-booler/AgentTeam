@@ -210,7 +210,7 @@ public sealed class EvaluationTests : IDisposable
         var runner = CreateRunner(
             _ => CorrectTurns("ok.txt", "ok"),
             judge: null,
-            scriptRunner: (_, script, _) => Task.FromResult((script.Contains("pass") ? 0 : 1, "script-out")));
+            scripts: ExitCodeScripts());
 
         var evalRun = await runner.RunAsync(suite, [passTask, failTask], "prov", new EvalRunOptions(_workspaceRoot));
         var results = await _store.ListEvalTaskResultsAsync(evalRun.Id);
@@ -311,11 +311,31 @@ public sealed class EvaluationTests : IDisposable
     private EvalRunner CreateRunner(
         Func<EvalTask, ModelEvent[][]> agent,
         IModelClient? judge = null,
-        Func<string, string, CancellationToken, Task<(int ExitCode, string Output)>>? scriptRunner = null)
+        EvalScriptRegistry? scripts = null)
     {
         var models = new TestEvalModels(agent, judge);
         var artifacts = new SqliteArtifactStore(new StoreOptions(_root));
-        return new EvalRunner(_store, models, artifacts, scriptRunner: scriptRunner);
+        return new EvalRunner(_store, models, artifacts, scripts: scripts);
+    }
+
+    /// <summary>固定参数脚本：pass-check 退出 0，fail-check 退出 1；不经过 shell。</summary>
+    private static EvalScriptRegistry ExitCodeScripts()
+    {
+        var registry = new EvalScriptRegistry();
+
+        if (OperatingSystem.IsWindows())
+        {
+            var cmd = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+            registry.Register(new EvalScriptDefinition("pass-check", cmd, ["/c", "exit", "0"]));
+            registry.Register(new EvalScriptDefinition("fail-check", cmd, ["/c", "exit", "1"]));
+        }
+        else
+        {
+            registry.Register(new EvalScriptDefinition("pass-check", "/bin/true"));
+            registry.Register(new EvalScriptDefinition("fail-check", "/bin/false"));
+        }
+
+        return registry;
     }
 
     private async Task<EvalSuite> CreateSuiteAsync(string version)
