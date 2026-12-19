@@ -4,17 +4,23 @@ using AgentTeam.Model;
 using AgentTeam.Runtime;
 using AgentTeam.Storage;
 using AgentTeam.Tools;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace AgentTeam.Cli;
 
 /// <summary>
 /// 最小真实链路验证入口，与正式 UI 解耦。
 /// 凭据只通过引用名从 Windows 凭据管理器读取，命令行参数与输出都不含密钥。
+/// 结构化日志统一写 stderr，stdout 只保留可解析的运行摘要。
 /// </summary>
 internal static class Program
 {
     private static async Task<int> Main(string[] args)
     {
+        using var loggerFactory = CreateLoggerFactory();
+        var logger = loggerFactory.CreateLogger("AgentTeam.Cli");
+
         if (args.Length > 0 && string.Equals(args[0], "eval", StringComparison.OrdinalIgnoreCase))
         {
             return await RunEvalAsync(args[1..]);
@@ -72,7 +78,9 @@ internal static class Program
             store,
             approvals,
             artifacts: artifacts,
-            options: new LoopOptions(MaxSteps: options.MaxSteps, MaxTokens: 20_000, MaxCost: 1m));
+            options: new LoopOptions(MaxSteps: options.MaxSteps, MaxTokens: 20_000, MaxCost: 1m),
+            logger: loggerFactory.CreateLogger<AgentLoop>(),
+            providers: registry);
 
         Console.WriteLine($"provider={options.Model} workspace={workspace} tools={options.UseTools}");
 
@@ -119,10 +127,33 @@ internal static class Program
                     + $"error={invocation.ErrorCode ?? "-"} durationMs={invocation.DurationMs}");
             }
 
-            return run.Status == RunStatus.Completed ? 0 : 3;
+            if (run.Status == RunStatus.Completed)
+            {
+                return 0;
+            }
+
+            // 退出码 3：运行未完成。stderr 必须给出可诊断原因，字段与 RunFinished 载荷一致。
+            var failure = await ReadRunFailureAsync(store, run);
+            logger.LogWarning(
+                "run.finished runId={RunId} provider={ProviderId} model={Model} status={Status} "
+                + "stopReason={StopReason} errorCode={ErrorCode}",
+                run.Id,
+                "smoke",
+                options.Model,
+                run.Status,
+                run.StopReason,
+                failure.ErrorCode);
+            Console.Error.WriteLine(
+                $"RUN_FAILED code={failure.ErrorCode} message={failure.Message} runId={run.Id}");
+            return 3;
         }
         catch (ModelException exception)
         {
+            logger.LogError(
+                "cli.modelError errorCode={ErrorCode} exceptionType={ExceptionType} message={Message}",
+                DiagnosticCodes.ModelError(exception.Kind),
+                exception.GetType().Name,
+                DiagnosticSanitizer.Sanitize(exception.Message));
             Console.Error.WriteLine(
                 $"MODEL_ERROR kind={exception.Kind} retryable={exception.Retryable} "
                 + $"status={exception.StatusCode?.ToString() ?? "-"} message={exception.Message}");
@@ -130,9 +161,51 @@ internal static class Program
         }
         catch (Exception exception)
         {
+            logger.LogError(
+                "cli.unexpected errorCode={ErrorCode} exceptionType={ExceptionType} message={Message}",
+                DiagnosticCodes.UnhandledException,
+                exception.GetType().Name,
+                DiagnosticSanitizer.Sanitize(exception.Message));
             Console.Error.WriteLine($"UNEXPECTED {exception.GetType().Name}: {exception.Message}");
             return 1;
         }
+    }
+
+    /// <summary>从该运行的 RunFinished 载荷读取诊断；旧载荷没有字段时降级为按 StopReason 生成的错误码。</summary>
+    private static async Task<RunFailure> ReadRunFailureAsync(IAgentStore store, Run run)
+    {
+        var events = await store.ListEventsAsync(run.SessionId).ConfigureAwait(false);
+        var payload = events
+            .LastOrDefault(item => item.Type == EventType.RunFinished && item.RunId == run.Id)
+            ?.PayloadJson;
+
+        if (payload is not null
+            && RunFinishedPayload.TryReadDiagnostic(payload, out var errorCode, out var message)
+            && !string.IsNullOrWhiteSpace(errorCode))
+        {
+            return new RunFailure(errorCode!, message ?? string.Empty);
+        }
+
+        return new RunFailure(DiagnosticCodes.RunStop(run.StopReason), "运行未正常完成，详见轨迹事件");
+    }
+
+    /// <summary>
+    /// 组合根的日志装配：单行、无颜色、全部写 stderr，保证 stdout 的 RUN/ITEM 摘要不被日志污染。
+    /// </summary>
+    private static ILoggerFactory CreateLoggerFactory()
+    {
+        return LoggerFactory.Create(builder =>
+        {
+            builder.SetMinimumLevel(LogLevel.Information);
+            builder.AddSimpleConsole(console =>
+            {
+                console.SingleLine = true;
+                console.TimestampFormat = "HH:mm:ss ";
+                console.ColorBehavior = Microsoft.Extensions.Logging.Console.LoggerColorBehavior.Disabled;
+            });
+            builder.Services.Configure<Microsoft.Extensions.Logging.Console.ConsoleLoggerOptions>(
+                console => console.LogToStandardErrorThreshold = LogLevel.Trace);
+        });
     }
 
     /// <summary>

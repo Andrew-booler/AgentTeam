@@ -375,6 +375,7 @@ public sealed class MainWindowViewModel : ObservableObject
         {
             _currentRunId = latest.Id;
             ApplyRun(latest);
+            await ApplyRunDiagnosticAsync(latest, cancellationToken).ConfigureAwait(false);
         }
 
         foreach (var run in runs.OrderBy(item => item.StartedAt))
@@ -511,6 +512,7 @@ public sealed class MainWindowViewModel : ObservableObject
                 .ConfigureAwait(false);
             _currentRunId = run.Id;
             ApplyRun(run);
+            await ApplyRunDiagnosticAsync(run, CancellationToken.None).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -727,6 +729,32 @@ public sealed class MainWindowViewModel : ObservableObject
 
         StatusText = $"运行 {run.Status}{reason}";
         StepsText = $"步数 {run.Steps} · tokens {run.TokensIn}/{run.TokensOut}";
+    }
+
+    /// <summary>
+    /// 终态失败时把 RunFinished 载荷里的脱敏原因显示到错误栏；旧载荷没有诊断字段时保持原状。
+    /// 桌面与 CLI 读的是同一份事件字段，不各自解析 stopReason。
+    /// </summary>
+    private async Task ApplyRunDiagnosticAsync(Run run, CancellationToken cancellationToken)
+    {
+        if (run.StopReason != StopReason.FatalError)
+        {
+            return;
+        }
+
+        var events = await _store.ListEventsAsync(run.SessionId, 0, cancellationToken).ConfigureAwait(false);
+        var payload = events
+            .LastOrDefault(item => item.Type == EventType.RunFinished && item.RunId == run.Id)
+            ?.PayloadJson;
+
+        if (payload is null || !RunFinishedPayload.TryReadDiagnostic(payload, out var errorCode, out var message))
+        {
+            return;
+        }
+
+        ErrorText = string.IsNullOrWhiteSpace(errorCode)
+            ? message ?? string.Empty
+            : $"{errorCode}：{message}";
     }
 
     private static string FormatHeader(Item item)
