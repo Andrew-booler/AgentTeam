@@ -40,6 +40,7 @@ public partial class App : Application
 /// <summary>组合根：唯一同时接触 Storage/Model/Tools 的位置，表现层只依赖 Core 与 Runtime。</summary>
 internal sealed class AppComposition :
     ISessionRunner,
+    IContinuationRunner,
     ISessionCreator,
     IApprovalGateway,
     IChangeSetGateway,
@@ -62,6 +63,10 @@ internal sealed class AppComposition :
         var storeOptions = new StoreOptions(Path.Combine(local, "AgentTeam", "data"));
         Store = new SqliteAgentStore(storeOptions);
         Store.InitializeAsync().GetAwaiter().GetResult();
+
+        // 启动恢复先于界面装载：上次异常退出遗留的运行先被标记为 Interrupted，界面读到的就是终态。
+        new RunStartupRecovery(Store).RunAsync().GetAwaiter().GetResult();
+
         var artifacts = new SqliteArtifactStore(storeOptions);
 
         var readPolicy = new ReadPolicyService(
@@ -136,6 +141,22 @@ internal sealed class AppComposition :
         CancellationToken cancellationToken = default)
         => _loop.RunAsync(
             new LoopRequest(sessionId, "main", userPrompt, SystemPrompt, AgentId: "main"),
+            cancellationToken);
+
+    /// <summary>续跑：新运行记录 ParentRunId，旧运行保持 Interrupted，不复活。</summary>
+    public Task<Run> RunContinuationAsync(
+        string sessionId,
+        string parentRunId,
+        string userPrompt,
+        CancellationToken cancellationToken = default)
+        => _loop.RunAsync(
+            new LoopRequest(
+                sessionId,
+                "main",
+                userPrompt,
+                SystemPrompt,
+                ParentRunId: parentRunId,
+                AgentId: "main"),
             cancellationToken);
 
     public async Task<Session> CreateAsync(string title, CancellationToken cancellationToken = default)

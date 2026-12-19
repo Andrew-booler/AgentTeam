@@ -399,6 +399,43 @@ public sealed class MainWindowViewModelTests : IDisposable
         Assert.False(viewModel.IsBusy);
     }
 
+    [Fact]
+    public async Task Send_after_interrupted_run_uses_continuation_with_parent_run_id()
+    {
+        var session = await CreateSessionAsync("续跑", DateTimeOffset.UtcNow);
+        var interrupted = RunFor(session, RunStatus.Interrupted, StopReason.Interrupted, steps: 2);
+        await _store.CreateRunAsync(interrupted);
+
+        var runner = new RecordingRunner(RunFor(session, RunStatus.Completed, StopReason.Completed, steps: 3));
+        var viewModel = CreateViewModel(runner);
+        await viewModel.InitializeAsync();
+
+        viewModel.InputText = "继续上次的任务";
+        await viewModel.SendAsync();
+
+        Assert.False(runner.DirectRunCalled);
+        Assert.Equal(interrupted.Id, runner.ParentRunId);
+        Assert.Equal(session.Id, runner.SessionId);
+    }
+
+    [Fact]
+    public async Task Send_after_completed_run_starts_plain_run_without_parent()
+    {
+        var session = await CreateSessionAsync("追问", DateTimeOffset.UtcNow);
+        var completed = RunFor(session, RunStatus.Completed, StopReason.Completed, steps: 1);
+        await _store.CreateRunAsync(completed);
+
+        var runner = new RecordingRunner(RunFor(session, RunStatus.Completed, StopReason.Completed, steps: 2));
+        var viewModel = CreateViewModel(runner);
+        await viewModel.InitializeAsync();
+
+        viewModel.InputText = "另一个任务";
+        await viewModel.SendAsync();
+
+        Assert.True(runner.DirectRunCalled);
+        Assert.Null(runner.ParentRunId);
+    }
+
     private MainWindowViewModel CreateViewModel(
         ISessionRunner? runner = null,
         FakeApprovalGateway? approvals = null)
@@ -500,6 +537,37 @@ public sealed class MainWindowViewModelTests : IDisposable
             string userPrompt,
             CancellationToken cancellationToken = default)
             => Task.FromResult(result!);
+    }
+
+    /// <summary>记录走了普通运行还是续跑入口，用于验证中断运行后的 ParentRunId 路由。</summary>
+    private sealed class RecordingRunner(Run result) : ISessionRunner, IContinuationRunner
+    {
+        public bool DirectRunCalled { get; private set; }
+
+        public string? ParentRunId { get; private set; }
+
+        public string? SessionId { get; private set; }
+
+        public Task<Run> RunAsync(
+            string sessionId,
+            string userPrompt,
+            CancellationToken cancellationToken = default)
+        {
+            DirectRunCalled = true;
+            SessionId = sessionId;
+            return Task.FromResult(result);
+        }
+
+        public Task<Run> RunContinuationAsync(
+            string sessionId,
+            string parentRunId,
+            string userPrompt,
+            CancellationToken cancellationToken = default)
+        {
+            SessionId = sessionId;
+            ParentRunId = parentRunId;
+            return Task.FromResult(result);
+        }
     }
 
     /// <summary>等待取消令牌后把运行落库为 Aborted，模拟真实循环的中止路径。</summary>
