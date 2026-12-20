@@ -124,6 +124,13 @@ public sealed record WithdrawFileRow(WithdrawFileResult Result)
 /// 主窗口视图模型：会话列表、消息流、运行状态、变更集复核与撤回、审批决策与中止。
 /// 只依赖 Core 与 Runtime 抽象，不引用 UI 框架。
 /// </summary>
+/// <remarks>
+/// 线程约定：本类型的属性变更、集合变更与命令可用性通知都会直接驱动 Avalonia 控件，
+/// 必须在 UI 线程上执行。所有异步方法都从 UI 线程启动，并且刻意不使用 ConfigureAwait(false)，
+/// 让后续代码回到 Avalonia 的 SynchronizationContext；一旦落到线程池线程，绑定会抛
+/// InvalidOperationException 并使进程中止（P1-13：提交任务后退出码 134）。
+/// 需要脱离 UI 线程的调用方请自行切回 UI 线程再调用本类型。
+/// </remarks>
 public sealed class MainWindowViewModel : ObservableObject
 {
     private readonly IAgentStore _store;
@@ -338,7 +345,7 @@ public sealed class MainWindowViewModel : ObservableObject
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        await RefreshSessionsAsync(cancellationToken).ConfigureAwait(false);
+        await RefreshSessionsAsync(cancellationToken);
 
         var first = Sessions.FirstOrDefault();
         if (first is null)
@@ -348,13 +355,13 @@ public sealed class MainWindowViewModel : ObservableObject
 
         _selectedSession = first;
         RaisePropertyChanged(nameof(SelectedSession));
-        await LoadMessagesAsync(cancellationToken).ConfigureAwait(false);
+        await LoadMessagesAsync(cancellationToken);
     }
 
     public async Task RefreshSessionsAsync(CancellationToken cancellationToken = default)
     {
         var selectedId = SelectedSession?.Session.Id;
-        var sessions = await _store.ListSessionsAsync(cancellationToken).ConfigureAwait(false);
+        var sessions = await _store.ListSessionsAsync(cancellationToken);
 
         Sessions.Clear();
         foreach (var session in sessions.OrderByDescending(item => item.UpdatedAt))
@@ -379,18 +386,18 @@ public sealed class MainWindowViewModel : ObservableObject
         if (SelectedSession is null)
         {
             _currentRunId = null;
-            await RefreshChangeSetAsync(cancellationToken).ConfigureAwait(false);
+            await RefreshChangeSetAsync(cancellationToken);
             return;
         }
 
         var sessionId = SelectedSession.Session.Id;
-        var replays = await _replays.LoadSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var replays = await _replays.LoadSessionAsync(sessionId, cancellationToken);
         var latest = replays.LastOrDefault()?.Run;
         if (latest is not null)
         {
             _currentRunId = latest.Id;
             ApplyRun(latest);
-            await ApplyRunDiagnosticAsync(latest, cancellationToken).ConfigureAwait(false);
+            await ApplyRunDiagnosticAsync(latest, cancellationToken);
         }
 
         foreach (var replay in replays)
@@ -401,9 +408,9 @@ public sealed class MainWindowViewModel : ObservableObject
             }
         }
 
-        await RefreshChangeSetAsync(cancellationToken).ConfigureAwait(false);
-        await RefreshCostAsync(cancellationToken).ConfigureAwait(false);
-        await RefreshPendingApprovalsAsync(cancellationToken).ConfigureAwait(false);
+        await RefreshChangeSetAsync(cancellationToken);
+        await RefreshCostAsync(cancellationToken);
+        await RefreshPendingApprovalsAsync(cancellationToken);
     }
 
     /// <summary>装载当前运行的成本汇总；未定价调用显式显示次数。</summary>
@@ -415,7 +422,7 @@ public sealed class MainWindowViewModel : ObservableObject
             return;
         }
 
-        var summary = await _store.GetRunCostSummaryAsync(_currentRunId, cancellationToken).ConfigureAwait(false);
+        var summary = await _store.GetRunCostSummaryAsync(_currentRunId, cancellationToken);
         CostSummaryText = FormatCost(summary);
     }
 
@@ -453,7 +460,7 @@ public sealed class MainWindowViewModel : ObservableObject
         ChangeSet? changeSet = null;
         if (_currentRunId is not null)
         {
-            changeSet = await _changeSets.GetAsync(_currentRunId, cancellationToken).ConfigureAwait(false);
+            changeSet = await _changeSets.GetAsync(_currentRunId, cancellationToken);
         }
 
         if (changeSet is null)
@@ -467,7 +474,7 @@ public sealed class MainWindowViewModel : ObservableObject
             return;
         }
 
-        var files = await _changeSets.ListFilesAsync(changeSet.Id, cancellationToken).ConfigureAwait(false);
+        var files = await _changeSets.ListFilesAsync(changeSet.Id, cancellationToken);
         foreach (var file in files.OrderBy(item => item.Path, StringComparer.OrdinalIgnoreCase))
         {
             ChangeSetFiles.Add(new ChangeSetFileRow(file));
@@ -522,26 +529,25 @@ public sealed class MainWindowViewModel : ObservableObject
 
         try
         {
-            var parentRunId = await ResolveContinuationParentAsync().ConfigureAwait(false);
+            var parentRunId = await ResolveContinuationParentAsync();
             if (parentRunId is not null)
             {
                 StatusText = "续跑中…";
             }
 
             var run = parentRunId is not null && _runner is IContinuationRunner continuation
-                ? await continuation
-                    .RunContinuationAsync(
-                        SelectedSession.Session.Id,
-                        parentRunId,
-                        prompt,
-                        runCancellation.Token)
-                    .ConfigureAwait(false)
-                : await _runner
-                    .RunAsync(SelectedSession.Session.Id, prompt, runCancellation.Token)
-                    .ConfigureAwait(false);
+                ? await continuation.RunContinuationAsync(
+                    SelectedSession.Session.Id,
+                    parentRunId,
+                    prompt,
+                    runCancellation.Token)
+                : await _runner.RunAsync(
+                    SelectedSession.Session.Id,
+                    prompt,
+                    runCancellation.Token);
             _currentRunId = run.Id;
             ApplyRun(run);
-            await ApplyRunDiagnosticAsync(run, CancellationToken.None).ConfigureAwait(false);
+            await ApplyRunDiagnosticAsync(run, CancellationToken.None);
         }
         catch (OperationCanceledException)
         {
@@ -558,7 +564,7 @@ public sealed class MainWindowViewModel : ObservableObject
             pollCancellation.Cancel();
             try
             {
-                await polling.ConfigureAwait(false);
+                await polling;
             }
             catch (OperationCanceledException)
             {
@@ -566,7 +572,7 @@ public sealed class MainWindowViewModel : ObservableObject
 
             try
             {
-                await LoadMessagesAsync().ConfigureAwait(false);
+                await LoadMessagesAsync();
             }
             catch (Exception exception)
             {
@@ -584,8 +590,8 @@ public sealed class MainWindowViewModel : ObservableObject
             return;
         }
 
-        var session = await _sessions.CreateAsync($"新会话 {DateTime.Now:MM-dd HH:mm}").ConfigureAwait(false);
-        await RefreshSessionsAsync().ConfigureAwait(false);
+        var session = await _sessions.CreateAsync($"新会话 {DateTime.Now:MM-dd HH:mm}");
+        await RefreshSessionsAsync();
 
         var row = Sessions.FirstOrDefault(item => item.Session.Id == session.Id);
         if (row is not null)
@@ -593,7 +599,7 @@ public sealed class MainWindowViewModel : ObservableObject
             _selectedSession = row;
             RaisePropertyChanged(nameof(SelectedSession));
             SendCommand.RaiseCanExecuteChanged();
-            await LoadMessagesAsync().ConfigureAwait(false);
+            await LoadMessagesAsync();
         }
     }
 
@@ -610,10 +616,10 @@ public sealed class MainWindowViewModel : ObservableObject
 
         try
         {
-            var runId = await ResolveCurrentRunIdAsync().ConfigureAwait(false);
+            var runId = await ResolveCurrentRunIdAsync();
             if (runId is not null)
             {
-                await _approvals.CancelPendingAsync(runId).ConfigureAwait(false);
+                await _approvals.CancelPendingAsync(runId);
             }
         }
         catch (Exception exception)
@@ -621,7 +627,7 @@ public sealed class MainWindowViewModel : ObservableObject
             ErrorText = exception.Message;
         }
 
-        await RefreshPendingApprovalsAsync().ConfigureAwait(false);
+        await RefreshPendingApprovalsAsync();
     }
 
     public Task ApproveAsync(string approvalId) => DecideAsync(approvalId, ApprovalDecision.Approved);
@@ -639,10 +645,10 @@ public sealed class MainWindowViewModel : ObservableObject
 
         foreach (var id in ids)
         {
-            await _approvals.DecideAsync(id, ApprovalDecision.Denied).ConfigureAwait(false);
+            await _approvals.DecideAsync(id, ApprovalDecision.Denied);
         }
 
-        await RefreshPendingApprovalsAsync().ConfigureAwait(false);
+        await RefreshPendingApprovalsAsync();
         StatusText = $"已取消 {ids.Length} 项写入确认（按拒绝处理）";
     }
 
@@ -661,7 +667,7 @@ public sealed class MainWindowViewModel : ObservableObject
 
         try
         {
-            var result = await _changeSets.WithdrawAsync(_currentRunId).ConfigureAwait(false);
+            var result = await _changeSets.WithdrawAsync(_currentRunId);
 
             foreach (var file in result.Files)
             {
@@ -685,19 +691,19 @@ public sealed class MainWindowViewModel : ObservableObject
         finally
         {
             IsWithdrawing = false;
-            await RefreshChangeSetAsync().ConfigureAwait(false);
+            await RefreshChangeSetAsync();
         }
     }
 
     private async Task DecideAsync(string approvalId, ApprovalDecision decision)
     {
-        var decided = await _approvals.DecideAsync(approvalId, decision).ConfigureAwait(false);
+        var decided = await _approvals.DecideAsync(approvalId, decision);
         if (!decided)
         {
             ErrorText = "该审批已失效（可能已被处理、超时或取消）";
         }
 
-        await RefreshPendingApprovalsAsync().ConfigureAwait(false);
+        await RefreshPendingApprovalsAsync();
     }
 
     /// <summary>
@@ -711,7 +717,7 @@ public sealed class MainWindowViewModel : ObservableObject
             return null;
         }
 
-        var run = await _store.GetRunAsync(_currentRunId).ConfigureAwait(false);
+        var run = await _store.GetRunAsync(_currentRunId);
         return run?.Status == RunStatus.Interrupted ? run.Id : null;
     }
 
@@ -731,7 +737,7 @@ public sealed class MainWindowViewModel : ObservableObject
             return null;
         }
 
-        var latest = await _replays.FindLatestRunAsync(SelectedSession.Session.Id).ConfigureAwait(false);
+        var latest = await _replays.FindLatestRunAsync(SelectedSession.Session.Id);
         return latest?.Id;
     }
 
@@ -739,7 +745,7 @@ public sealed class MainWindowViewModel : ObservableObject
     {
         try
         {
-            await LoadMessagesAsync().ConfigureAwait(false);
+            await LoadMessagesAsync();
         }
         catch (Exception exception)
         {
@@ -754,8 +760,8 @@ public sealed class MainWindowViewModel : ObservableObject
         {
             try
             {
-                await Task.Delay(300, cancellationToken).ConfigureAwait(false);
-                await LoadMessagesAsync(cancellationToken).ConfigureAwait(false);
+                await Task.Delay(300, cancellationToken);
+                await LoadMessagesAsync(cancellationToken);
             }
             catch (OperationCanceledException)
             {
@@ -790,7 +796,7 @@ public sealed class MainWindowViewModel : ObservableObject
             return;
         }
 
-        var events = await _store.ListEventsAsync(run.SessionId, 0, cancellationToken).ConfigureAwait(false);
+        var events = await _store.ListEventsAsync(run.SessionId, 0, cancellationToken);
         var payload = events
             .LastOrDefault(item => item.Type == EventType.RunFinished && item.RunId == run.Id)
             ?.PayloadJson;

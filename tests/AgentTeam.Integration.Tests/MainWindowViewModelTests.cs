@@ -458,6 +458,65 @@ public sealed class MainWindowViewModelTests : IDisposable
         Assert.False(viewModel.IsBusy);
     }
 
+    /// <summary>
+    /// P1-13 回归：提交任务时，命令可用性通知与消息集合变更必须发生在 UI 线程上。
+    /// 用单线程同步上下文模拟 Avalonia 的调度器；一旦视图模型在 await 后落到线程池线程，
+    /// 真实窗口里的绑定会抛 InvalidOperationException 并中止进程（退出码 134）。
+    /// </summary>
+    [Fact]
+    public async Task Send_keeps_binding_notifications_on_the_ui_thread()
+    {
+        var session = await CreateSessionAsync("线程", DateTimeOffset.UtcNow);
+
+        var violations = new List<string>();
+        Exception? failure = null;
+        var uiThreadId = 0;
+        var runner = new SlowRunner(RunFor(session, RunStatus.Completed, StopReason.Completed, steps: 2));
+
+        var uiThread = new Thread(() =>
+        {
+            var context = new SingleThreadSynchronizationContext();
+            SynchronizationContext.SetSynchronizationContext(context);
+            uiThreadId = Environment.CurrentManagedThreadId;
+
+            void Record(string channel)
+            {
+                if (SynchronizationContext.Current != context)
+                {
+                    violations.Add($"{channel} 在托管线程 {Environment.CurrentManagedThreadId} 上通知，UI 线程为 {uiThreadId}");
+                }
+            }
+
+            try
+            {
+                var viewModel = CreateViewModel(runner);
+
+                viewModel.PropertyChanged += (_, e) => Record($"PropertyChanged({e.PropertyName})");
+                viewModel.Messages.CollectionChanged += (_, _) => Record("Messages.CollectionChanged");
+                viewModel.SendCommand.CanExecuteChanged += (_, _) => Record("SendCommand.CanExecuteChanged");
+                viewModel.AbortCommand.CanExecuteChanged += (_, _) => Record("AbortCommand.CanExecuteChanged");
+
+                context.PumpUntil(viewModel.InitializeAsync());
+
+                viewModel.InputText = "列一下目录";
+                context.PumpUntil(viewModel.SendAsync());
+
+                Assert.False(viewModel.IsBusy);
+                Assert.Contains("Completed", viewModel.StatusText);
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        });
+
+        uiThread.Start();
+        Assert.True(uiThread.Join(TimeSpan.FromSeconds(30)), "UI 线程未在 30 秒内结束");
+
+        Assert.Null(failure);
+        Assert.Empty(violations);
+    }
+
     private MainWindowViewModel CreateViewModel(
         ISessionRunner? runner = null,
         FakeApprovalGateway? approvals = null)
@@ -559,6 +618,51 @@ public sealed class MainWindowViewModelTests : IDisposable
             string userPrompt,
             CancellationToken cancellationToken = default)
             => Task.FromResult(result!);
+    }
+
+    /// <summary>强制制造一次真正的异步让出，用来暴露 await 之后的线程归属。</summary>
+    private sealed class SlowRunner(Run result) : ISessionRunner
+    {
+        public async Task<Run> RunAsync(
+            string sessionId,
+            string userPrompt,
+            CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(30, cancellationToken);
+            return result;
+        }
+    }
+
+    /// <summary>
+    /// 单线程同步上下文：模拟 Avalonia 的 UI 调度器，await 续体全部排回同一个线程执行。
+    /// </summary>
+    private sealed class SingleThreadSynchronizationContext : SynchronizationContext
+    {
+        private readonly System.Collections.Concurrent.BlockingCollection<(SendOrPostCallback Callback, object? State)> _queue = new();
+
+        public override void Post(SendOrPostCallback d, object? state) => _queue.Add((d, state));
+
+        public override void Send(SendOrPostCallback d, object? state)
+            => throw new NotSupportedException("测试只模拟 Post，不支持同步 Send");
+
+        /// <summary>在当前线程上排空调度队列，直到目标任务完成并抛出其异常。</summary>
+        public void PumpUntil(Task task)
+        {
+            while (!task.IsCompleted)
+            {
+                if (_queue.TryTake(out var pending, TimeSpan.FromMilliseconds(20)))
+                {
+                    pending.Callback(pending.State);
+                }
+            }
+
+            while (_queue.TryTake(out var leftover, TimeSpan.Zero))
+            {
+                leftover.Callback(leftover.State);
+            }
+
+            task.GetAwaiter().GetResult();
+        }
     }
 
     /// <summary>记录走了普通运行还是续跑入口，用于验证中断运行后的 ParentRunId 路由。</summary>
