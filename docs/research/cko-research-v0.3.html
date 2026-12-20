@@ -1,0 +1,169 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Agent 团队知识管理 2024–2026：从宣传回到证据</title><style>
+:root{--ink:#1a1c1f;--muted:#5c636b;--line:#d8dce1;--line2:#e8ebee;--soft:#f6f7f8;--accent:#1f4e79;--warn:#8a4b00;}
+*{box-sizing:border-box}
+body{margin:0;background:#eceef0;color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",Roboto,sans-serif;font-size:14px;line-height:1.65}
+.page{max-width:1040px;margin:24px auto;background:#fff;padding:44px 52px 56px;box-shadow:0 1px 3px rgba(0,0,0,.08),0 12px 30px rgba(0,0,0,.06)}
+h1{font-size:25px;line-height:1.3;margin:0 0 10px;letter-spacing:.2px;border-bottom:2px solid var(--ink);padding-bottom:14px}
+h2{font-size:16.5px;margin:32px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:13.5px;margin:20px 0 6px;color:var(--accent)}
+p{margin:7px 0}
+ul,ol{margin:6px 0 8px 20px;padding:0}
+li{margin:4px 0}
+blockquote{margin:14px 0;padding:10px 16px;background:var(--soft);border-left:3px solid var(--ink);font-size:12.5px;color:#30363c}
+blockquote p{margin:3px 0}
+table{width:100%;border-collapse:collapse;margin:10px 0 6px;font-size:11.8px}
+th,td{border:1px solid var(--line);padding:6px 8px;vertical-align:top;text-align:left;overflow-wrap:anywhere}
+td.nw{white-space:nowrap;overflow-wrap:normal}
+th{background:var(--soft);font-weight:600;font-size:11.3px;color:#30363c}
+tr:nth-child(even) td{background:#fcfcfd}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em;background:#f2f4f6;padding:1px 4px;border-radius:3px;word-break:break-word}
+a{color:var(--accent);text-decoration:none;border-bottom:1px solid rgba(31,78,121,.28)}
+hr{border:0;border-top:1px solid var(--line);margin:26px 0}
+em{color:var(--muted)}
+@media print{body{background:#fff;font-size:9.6pt}.page{max-width:none;margin:0;padding:0;box-shadow:none}h2{page-break-after:avoid}tr{page-break-inside:avoid}a{color:#000;border-bottom:0}@page{size:A4;margin:13mm 12mm}}
+</style></head><body><div class="page">
+<h1>Agent 团队知识管理 2024–2026：从宣传回到证据</h1>
+<blockquote><p>CKO v0.2 → v0.3 ｜ 调研：2026-12-20 ｜ 委托人：需求分析（Rain）</p><p>检索：内置联网搜索（未用 Tavily）｜ 直接抓取部分站点被拦，多数条目为搜索索引摘要或 PDF 正文片段，逐条标注核验级别</p><p>范围：工程团队与多 Agent 团队的知识载体（rules / skills / memory / packs / ADR / runbook / evals / review）</p><p>约定：<strong>事实</strong>＝可指到原文的具体陈述或数据；<strong>观点</strong>＝作者判断，本文只做转述与归类，不替作者背书</p><p>仓库：本文仅为新增未跟踪文件，未改动任何已跟踪文件，未 add、未 commit</p></blockquote>
+<hr>
+<h2>0. 结论先行（五条）</h2>
+<ol><li><strong>真正落地的只有"薄规则 + 技能 + 门禁"三件套，而且规则文件的效果被系统性高估。</strong> 2026 年 2 月的 ETH Zurich 评测显示：<strong>由 LLM 生成的 AGENTS.md 让任务成功率下降，成本却上升逾 20%</strong>；人写文件平均只提升约 4% 且跨模型不稳定（E1、E20）。<strong>"写一份全仓库说明书"是这两年最普遍的无效投入。</strong></li><li><strong>知识由"文档"转向"程序"：事实进规则、流程进技能、保证进 hook、判据进 eval。</strong> 这是 2025–2026 在 Claude Code / Codex / Cursor 生态里收敛出来的分工（E2、E3、E23），也比"建一个大知识库"便宜得多。</li><li><strong>失败的不是知识管理本身，而是三类重型方案：大图谱、向量库当团队记忆、多 Agent 群聊。</strong> GraphRAG 的索引成本可达向量方案的数百倍（E17、E18）；多 Agent 失败模式已有 14 种实证分类，且<strong>改流程最多只能提升 15.6%</strong>（E13）。</li><li><strong>上下文的边际收益是负的：注入越多、越靠中间，越容易漏。</strong> 18 个前沿模型实测退化（E12），子 Agent 只回传 1–2k token 摘要（E5）。<strong>"≤2k 检索包"方向对，但必须改成"按需拉取"，而不是每单预装。</strong></li><li><strong>治理的关键从"谁批准"变成"谁负责 + 何时失效"。</strong> 知识警察与 CKO 瓶颈都不是态度问题，是把"可机械判定"和"需要判断"混在一个闸门里（E22、E23、E10）。v0.3 的做法是：<strong>门禁只做可机械判定项，其余靠 owner + TTL + 引用日志。</strong></li></ol>
+<hr>
+<h2>1. 这两年实际在用什么</h2>
+<p>判断口径：<strong>主流</strong>＝有内置工具支持 + 大量公开用法 + 至少一份一手证据；<strong>小众有效</strong>＝证据支持但采用面窄；<strong>宣传大于实践</strong>＝厂商/媒体热度高，但缺乏可复现收益证据或成本被低估。</p>
+<table>
+<thead><tr><th>做法</th><th>采用度</th><th>关键一手证据</th><th>判断</th></tr></thead>
+<tbody>
+<tr><td><code>AGENTS.md</code> / <code>CLAUDE.md</code> 规则文件</td><td>极高（2025 起成默认动作；文件数从约 2 万涨到约 140 万，E28）</td><td>ETH 评测：LLM 生成版<strong>降</strong>成功率、成本 <strong>+20%</strong>；人写版约 <strong>+4%</strong> 且不稳定（E1、E20）</td><td><strong>主流，但效果被高估</strong>；价值在"少数反直觉约定"，不在"仓库导览"</td></tr>
+<tr><td><code>SKILL.md</code> 技能（渐进披露）</td><td>高（2025-10 推出，2025-12-18 成为开放标准，E3）</td><td>启动时只预载 name/description，正文按触发加载（E2）</td><td><strong>主流且方向正确</strong>：把"流程"从常驻上下文里挪出去</td></tr>
+<tr><td>Subagents（子上下文隔离）</td><td>高（工具内置，E4/E5）</td><td>子 Agent 探索数万 token、只回传 1–2k 摘要（E5）；上下文割裂会致冲突（E14）</td><td><strong>主流</strong>；适合"搜索/审查"这类可隔离任务，不适合强共享隐式状态</td></tr>
+<tr><td>Memory files / 长期记忆</td><td>中（产品有，团队级规范少）</td><td>Claude Code 递归读取 <code>CLAUDE.md</code>、支持导入（E4）；实践者把"进度/待办"移出记忆文件，因其数日即过期（E22）</td><td><strong>主流但边界不清</strong>；当"事实库"会腐烂，当"工作台"才有用</td></tr>
+<tr><td>RAG / 检索式知识包</td><td class="nw">中高，但形态在变</td><td>从"预建索引"转向"轻标识 + 运行时取用"（E5、E6）</td><td><strong>主流，但从"库"退化为"取用协议"</strong></td></tr>
+<tr><td>ADR（架构决策记录）</td><td>中（团队级稳定使用，非全员）</td><td>ADR 作为"持久设计上下文"可改善 LLM 生成质量（E26）；决策只增不改（见前份报告 B4）</td><td><strong>小众有效</strong>，性价比最高的知识载体之一</td></tr>
+<tr><td class="nw">Runbooks</td><td>中高（SRE/on-call 场景）</td><td>与复盘行动项绑定才有效（前份报告 A2–A4）</td><td><strong>主流（运维域）</strong>；作为"可执行步骤"而非叙述文档</td></tr>
+<tr><td>Docs-as-code</td><td>高（工程团队基本默认）</td><td>文档进版本库、有 owner、按代码评审（前份报告 B1）</td><td><strong>主流</strong>；但只解决"可维护"，不解决"有人读"</td></tr>
+<tr><td>Evals（评测用例）</td><td class="nw">中，且在上升</td><td>先做错误分析再定指标；judge 需校准（E11）；LLM 代码应视为初稿并配测试（E25）</td><td><strong>主流（AI 功能团队）</strong>，普通业务团队仍偏弱</td></tr>
+<tr><td>AI code review</td><td class="nw">高（工具内置）</td><td>同族模型互审会"回声"而非纠错（E24）；开发者对复杂业务逻辑仍不信任（E25）</td><td><strong>主流工具、谨慎用法</strong>：适合查规范与明显缺陷，不适合判"意图是否正确"</td></tr>
+</tbody></table>
+<p><strong>一句话</strong>：真正形成工程纪律的是 <strong>rules（少）+ skills（流程）+ hooks/CI（保证）+ evals（判据）+ ADR（决策）</strong>；其余多是形态变化或厂商包装。</p>
+<hr>
+<h2>2. 哪些做法失败或被放弃</h2>
+<table>
+<thead><tr><th>做法</th><th>失败机制</th><th>具体案例 / 数据</th><th>仍然成立的反例</th></tr></thead>
+<tbody>
+<tr><td><strong>大知识图谱 / GraphRAG 当团队知识底座</strong></td><td>建图与社区摘要吃掉大部分 LLM 预算；数据一更新就要重建社区；抽取错误直接污染答案</td><td>GraphRAG 索引 3.2MB 样本约 <strong>$21</strong>；推算 5GB 法律卷宗约 <strong>$33K</strong>（E17）；社区报告生成与遍历成本极高、增量重建差（E18）</td><td>实体关系<strong>本身就是业务对象</strong>（依赖图、权限图、供应链）时，图是正确模型；此时用图数据库，不用 LLM 抽图</td></tr>
+<tr><td class="nw"><strong>向量库当"团队记忆"</strong></td><td>相似度不判真假；索引是派生物，文档改名/删除后仍会命中；矛盾结论会被一起召回</td><td>与本仓库 v1 结论一致（<code>docs/knowledge/知识管理方案与讨论纪要.md</code> §1.5）；上下文研究显示"检索更多≠更准"（E12）</td><td>语料 &gt;10 万条、查询以语义为主、且有人工抽检时，向量检索确实优于 <code>rg</code></td></tr>
+<tr><td><strong>多 Agent 聊天/群聊</strong></td><td>子 Agent 缺共享隐式状态 → 各自局部合理、合起来冲突；重复步骤、忽略同伴输入</td><td>MAST：7 框架、200+ 任务、<strong>14 种失败模式 / 3 大类</strong>；同模型下改流程/prompt 最多 <strong>+15.6%</strong>（E13）；Cognition 明确反对并行拆分、主张单线程携带上下文（E14）</td><td>任务<strong>天然可并行且无共享隐式状态</strong>（多文件检索、批量审查）时，隔离反而更好——Cognition 自己发现"互不共享上下文的评审循环"效果最好（E14）</td></tr>
+<tr><td class="nw"><strong>超长上下文替代检索</strong></td><td>性能随输入变长非均匀下降，中段信息最易丢</td><td>18 个前沿模型实测退化，连复制类任务也退化（E12）；Anthropic 明确按"最小充分"设计（E5）</td><td>需要<strong>全局一致性</strong>的单次任务（通读一份 300 页合同）时，长上下文仍是唯一选择，但要显式标注截断点</td></tr>
+<tr><td><strong>中央知识警察（唯一审批人）</strong></td><td>把"格式/死链"（可机械判定）与"内容对错"（需判断）混在一个闸门，排队长、绕行多</td><td>规则应尽量由 lint 强制而非人审（E20 的 HN 批评）；CKO 职责本应是战略与制度（前份报告 B7）</td><td>出现"错误知识被当作验收依据并造成对外返工"时，需要<strong>该域</strong>的事前复核，但应为一次性、带退出条件</td></tr>
+<tr><td><strong>大而全 wiki / 文档没人读</strong></td><td>无 owner、无 TTL、写完冻结；读者无法判断时效</td><td>Google 的经验是无主文档必然腐烂（前份报告 B1）；实践者把"进度/状态"移出记忆文件，因数日即过期（E22）</td><td>面向外部用户的参考文档、合规文档仍需"全"，但要有版本与有效期，不进入 Agent 上下文</td></tr>
+<tr><td><strong>让 LLM 自动生成 AGENTS.md</strong></td><td>生成的是"仓库导览"，与任务无关却占预算；还会写出过期指令主动误导</td><td>ETH 评测：LLM 生成版<strong>降低</strong>成功率，成本 +20%；人写版仅 +4%（E1）；行业文章称之为"上下文垃圾抽屉"（E21）</td><td>冷启动仓库、无任何约定时，可用 LLM 起草，但必须<strong>人工删到 ≤40 行</strong>并只留反直觉项</td></tr>
+</tbody></table>
+<hr>
+<h2>3. 人与论坛：观点、争议与教训</h2>
+<blockquote><p>本节全部是<strong>观点</strong>（除非标注"事实"）。类型列区分：一手＝本人原文/演讲；转引＝他人总结；轶事＝论坛讨论中被广泛引用但难以核到原始发言的说法。</p></blockquote>
+<table>
+<thead><tr><th>人物 / 场合</th><th>时间</th><th>核心主张（观点）</th><th>类型</th><th>对我们的含义</th></tr></thead>
+<tbody>
+<tr><td>Andrej Karpathy，YC AI Startup School 演讲 / 后续总结</td><td class="nw">2025-06 起</td><td>"Software 3.0"：<strong>上下文窗口就是新的程序</strong>，提示、示例、工具、记忆都是"源码"（E7）；2025-12 称自己"从未像现在这样感到落后"（E29，转引）</td><td>一手（演讲）+ 转引（总结）</td><td>知识管理的对象是"模型看到什么"，不是"文档写得多好"</td></tr>
+<tr><td>Simon Willison</td><td class="nw">2025-06</td><td>"致命三元组"：私有数据 + 不可信内容 + 对外通信同时具备，即可被注入窃取（E9）；区分 vibe coding 与 vibe engineering（E10，转引）</td><td class="nw">一手 + 转引</td><td>任何"把外部文本当知识"的通道都要写入控制与来源标注</td></tr>
+<tr><td class="nw">Kent Beck</td><td class="nw">2023–2025</td><td>增强编码（augmented coding）：TDD、小步提交、严格标准不变，变的是探索成本（E8）</td><td class="nw">一手（转引摘要）</td><td>复盘与知识沉淀应绑定"测试/提交"这类硬证据，而非叙述</td></tr>
+<tr><td>Martin Fowler / Birgitta Böckeler</td><td class="nw">2026-02</td><td>上下文工程＝按加载时机给信息分层：规则文件放最常重复的通用约定，技能放流程，逐步累积而非一次写满（E6）</td><td class="nw">一手（实践分析）</td><td>直接支撑 v0.3 的分层：L0 规则 / L1 技能 / L2 决策</td></tr>
+<tr><td>Addy Osmani</td><td class="nw">2025</td><td>"Beyond Vibe Coding"：上下文要动态组装、要精确（版本号、约定、成功判据）（E30）</td><td class="nw">一手（书/站点）</td><td>检索包里应含"版本 + 判据"，不只是结论</td></tr>
+<tr><td>Hamel Husain</td><td class="nw">2024–2025</td><td>先做错误分析（看真实 trace、手工分类），再谈指标；judge 要校准（E11）</td><td class="nw">一手</td><td>建议的"五个指标"里，至少一个必须来自真实失败分类</td></tr>
+<tr><td>Hacker News（ETH 论文讨论）</td><td class="nw">2026-02</td><td>① 论文作者澄清：人写文件提升约 4%，且跨模型不一致；② 高赞批评：这些规则"应该用 lint 强制"，否则没人执行（E20）</td><td class="nw">轶事 + 一手澄清</td><td>规则分两类：可 lint 的进 CI，不可 lint 的才进上下文</td></tr>
+<tr><td>实践博客（Zenn / richdevtools）</td><td class="nw">2026</td><td>从 <code>CLAUDE.md</code> 删掉"进度、待办、完成状态"，保留"陷阱与禁区"；事实进 rules、流程进 skill、必须发生进 hook（E22、E23）</td><td class="nw">一手（实践）</td><td>记忆文件只放"反直觉且长期成立"的内容</td></tr>
+</tbody></table>
+<p><strong>未能核到的</strong>：Charity Majors、swyx / Latent Space 在 2025–2026 关于"团队知识管理"的直接一手表述（只检索到 MCP/可观测性相关转引，E31 记为缺口）。<strong>本文不替他们归纳观点</strong>——这是刻意留白，不是遗漏。</p>
+<p><strong>争议点（值得记住的两个）</strong>：</p>
+<ol><li><strong>"规则文件有没有用"</strong>：平台方与多数博主推荐"必写"，而 2026 年的对照实验显示收益接近噪声、成本明确上升（E1）。折中结论：<strong>有用的是"反直觉的少数约定"，不是"完整说明"。</strong></li><li><strong>"多 Agent 还是单 Agent"</strong>：Anthropic 主张子 Agent 隔离上下文（E5），Cognition 主张单线程携带上下文（E14），二者都对——<strong>取决于任务是否需要共享隐式状态</strong>，这也是 v0.3 把"是否拆分"写成触发条件的原因。</li></ol>
+<hr>
+<h2>4. CKO v0.2 逐条裁决</h2>
+<blockquote><p>v0.2 指上一份报告的五条建议与其字段设计。裁决只用三档：<strong>保留 / 修改 / 删除</strong>，并给出改动后的可执行形态。</p></blockquote>
+<table>
+<thead><tr><th>v0.2 条目</th><th>裁决</th><th>理由（证据）</th><th>改成什么</th></tr></thead>
+<tbody>
+<tr><td>知识图谱：稳定 ID / owner / consumer / TTL</td><td class="nw"><strong>修改</strong></td><td>ID 与 owner 有强证据（Backstage、Google ch.10）；但"图谱"隐喻会诱导建图（成本见 E17）；<code>consumer</code> 强制填写维护成本高、易造假</td><td>保留 <strong>ID + owner（角色）+ 有效期 + 去重键</strong>；<strong>删掉"图谱"</strong>，改为"平面清单 + 外键"；<code>consumer</code> 改为<strong>由引用日志自动推导</strong>，不手填</td></tr>
+<tr><td>known manifest（已知清单）</td><td class="nw"><strong>修改</strong></td><td>清单必须可生成、可校验，否则必腐烂；手写清单在 2 周内即失真</td><td>改为<strong>脚本生成的索引</strong>（<code>docs/README.md</code> 或 <code>knowledge/INDEX.md</code>），人工只维护"入口 ≤40 行"；清单带生成时间与 commit</td></tr>
+<tr><td>≤2k token 检索包</td><td class="nw"><strong>保留并强化</strong></td><td>方向有强证据（E5、E12）；但"每单预装"与 ETH 的"+20% 成本、收益为负"一致</td><td>改为<strong>两段式</strong>：默认只给 <strong>≤200 token 的头部</strong>（ID + 一句结论 + 有效期 + 链接），命中后再按需拉正文；整包 ≤2k 仅用于"必须一次说清"的任务</td></tr>
+<tr><td class="nw">知识编辑不审批</td><td class="nw"><strong>保留</strong></td><td>审批=瓶颈与绕行（E20、前份报告 B7）；但完全不设门禁会放大投毒风险（E15、E16）</td><td>编辑不做内容裁决；<strong>可机械判定项进 CI/hook</strong>（死链、字段缺失、ID 重复、TTL 过期）；写入通道限定为"仓库 PR + 白名单来源"</td></tr>
+<tr><td class="nw">复盘行动项 ≤6</td><td class="nw"><strong>修改</strong></td><td>6 条在实践中仍会产出"文档类行动项"，且无人核销（前份报告 A2–A5 强调的是"闭环"而非"数量"）</td><td>改为 <strong>≤3 条，且至少 1 条是测试/门禁/监控</strong>；每条必须有 owner、期限、验收证据；30 天未闭环升级</td></tr>
+<tr><td>五个指标（引用命中/stale/重复/闭环/返工）</td><td class="nw"><strong>修改</strong></td><td>五个里"重复条目率"可由脚本算，人工维护无意义；缺"成本"维度，而成本正是 ETH 研究里唯一显著变化</td><td>砍到 <strong>4 个</strong>：引用命中率、stale 比例、行动项闭环率、<strong>单任务注入 token 中位数</strong>；返工率保留为<strong>抽样</strong>，不常驻</td></tr>
+</tbody></table>
+<p><strong>净变化</strong>：字段从"六字段 + 图谱"降到"四字段 + 索引"；注入从"一包"降到"头部 + 按需"；复盘从"≤6 条"降到"≤3 条且必须可验证"；指标从 5 个变 4 个。</p>
+<hr>
+<h2>5. CKO v0.3：最小可行设计</h2>
+<h3>5.1 分层（只保留四层，全部落在 Git）</h3>
+<table>
+<thead><tr><th>层</th><th>载体</th><th>加载时机</th><th>体量上限</th><th>owner</th><th>失效规则</th></tr></thead>
+<tbody>
+<tr><td class="nw">L0 行为规则</td><td><code>AGENTS.md</code>（≤40 行）</td><td class="nw">每次会话开始</td><td>40 行 / 2 KB</td><td class="nw">团队助理（只做编辑）</td><td>30 天未被引用 → 删；与 hook 重复 → 删规则留 hook</td></tr>
+<tr><td class="nw">L1 技能/流程</td><td><code>skills/&lt;name&gt;/SKILL.md</code></td><td>命中 description 时</td><td class="nw">正文 ≤200 行</td><td>该域 owner（Architect/Rain/Integrator/Front）</td><td>90 天未触发 → 标 stale；两次触发后仍失败 → 删</td></tr>
+<tr><td class="nw">L2 决策记录</td><td><code>docs/adr/NNNN-*.md</code></td><td class="nw">按需引用（ID）</td><td class="nw">≤60 行</td><td class="nw">决策提出者</td><td>永久 + "被取代"标记，不设 TTL</td></tr>
+<tr><td>L3 事实卡 / 检索包</td><td><code>docs/knowledge/items/NNNN-*.md</code></td><td class="nw">按需拉取</td><td>卡 ≤15 行；头部 ≤200 token</td><td class="nw">该域 owner</td><td>默认 90 天；到期未复核 → 不可作为验收依据</td></tr>
+</tbody></table>
+<blockquote><p>说明：L1 用"技能"而不是"更长的规则文件"，依据是渐进披露（E2）与实践分工（E23）；L2 用 ADR 而不是"知识库文章"，依据是 ADR 作为持久设计上下文对生成质量有正作用（E26）。</p></blockquote>
+<h3>5.2 触发条件 → 动作 → 反例</h3>
+<table>
+<thead><tr><th>#</th><th>触发条件</th><th>动作</th><th>反例（此时不要照做）</th></tr></thead>
+<tbody>
+<tr><td class="nw">R1</td><td>同一条指令对 Agent 说了<strong>第二次</strong></td><td>写成 L1 技能（流程）或 hook（保证），<strong>不写进 L0</strong></td><td>一次性偏好（"这次用中文"）；写进规则会永久占预算</td></tr>
+<tr><td class="nw">R2</td><td>L0 超过 40 行，或某条 30 天未被任何任务引用</td><td>删除或降级为技能；保留项必须能说出"违反了会出什么事"</td><td>合规/安全硬约束——移出 L0，改由 CI 或 hook 强制</td></tr>
+<tr><td class="nw">R3</td><td>规则"应该被遵守"但无法用 lint/测试判定</td><td><strong>不进规则文件</strong>，改写成"评审清单的一项"</td><td>需要判断力的约定（命名风格取舍）可留在评审清单，但不得声称是门禁</td></tr>
+<tr><td class="nw">R4</td><td>Agent 在同一类任务上<strong>两次犯同类错</strong></td><td>先加一条 eval 用例（判据），再决定要不要加知识</td><td>错误源于模型能力不足（如长链算术）→ 换模型/拆任务，加文档无效</td></tr>
+<tr><td class="nw">R5</td><td class="nw">需要新知识卡</td><td>先 <code>rg</code> 三个关键词 + 查索引；已有 → 改那一处；没有 → 新建并登记 ID</td><td>同一事实的第二份"更详细版本"——只允许派生并标 <code>derived-from</code></td></tr>
+<tr><td class="nw">R6</td><td>知识卡到期（默认 90 天）</td><td>owner 复核：延期 / 改写 / 标历史；未复核 → 自动 <code>stale</code>，禁止作为验收依据</td><td>法规、契约、外部 API 契约——不设 TTL，改为"上游变更时触发复核"</td></tr>
+<tr><td class="nw">R7</td><td>任务开始，需要历史知识</td><td>先给 <strong>≤200 token 头部</strong>（ID + 一句结论 + 有效期 + 链接）；命中后再拉正文</td><td>任务本身就是"通读并综合全文"（如本报告）→ 允许一次性大包，但写明预算与截断点</td></tr>
+<tr><td class="nw">R8</td><td>同一 ID 在一次任务里被注入<strong>两次</strong></td><td>判为流程缺陷：合并为一次，或改为"结论 + 链接"</td><td>两次注入面向不同子 Agent 且互不可见时，可保留，但要计入成本</td></tr>
+<tr><td class="nw">R9</td><td>出现同类问题<strong>第二次</strong>，或单次排查 &gt;2 小时</td><td>一次 blameless 复盘，产出 <strong>≤3 条</strong>行动项，至少 1 条是测试/门禁/监控</td><td>纯协调类问题无法自动化时，允许 1 条流程项，但必须有期限与验收证据</td></tr>
+<tr><td class="nw">R10</td><td>需要多 Agent 并行</td><td>先问"子任务是否需要共享隐式状态"：需要 → 单 Agent + 子上下文只读；不需要 → 拆并行</td><td>拆分后出现"各自局部合理、合起来冲突"→ 立即回退到单 Agent（E13、E14）</td></tr>
+<tr><td class="nw">R11</td><td>想建图谱 / 向量库 / 长期记忆服务</td><td>先量：卡片数、每周"找不到"次数、查询是否以语义为主</td><td>实体关系本身是业务对象（依赖/权限/供应链）→ 直接建图数据库，不用 LLM 抽图</td></tr>
+<tr><td class="nw">R12</td><td class="nw">想引入"知识审批"</td><td>先看被拦任务数与等待时长；只对<strong>可机械判定</strong>项设门禁</td><td>出现"错误知识被当作验收依据并造成对外返工"≥2 次 → 对该域加一次性复核，并写明退出条件</td></tr>
+<tr><td class="nw">R13</td><td>外部文本（论坛、issue、网页）要进知识库</td><td>标注来源与抓取日期，走 PR；不可信内容不得与"私有数据 + 外发能力"同处一个 Agent（E9、E15）</td><td>内部受控文档且无外发通道时，可简化来源校验</td></tr>
+</tbody></table>
+<h3>5.3 可以砍掉的（v0.2 里的）</h3>
+<ul><li><strong>"知识图谱"这个词与建图计划</strong>：改成平面清单 + 外键；除非实体关系本身是业务对象（R11）。</li><li><strong>手写 <code>consumer</code> 字段</strong>：改由引用日志推导（谁拉过这张卡）。</li><li><strong>每单预装 2k 检索包</strong>：改成 200 token 头部 + 按需拉取（R7）。</li><li><strong>"重复条目率"指标</strong>：由脚本在 CI 里算，不进人看的看板。</li><li><strong>复盘"≤6 条"</strong>：降到 ≤3 条并绑定可验证项（R9）。</li></ul>
+<h3>5.4 必须加的（v0.2 里没有的）</h3>
+<ul><li><strong>hook/CI 门禁清单</strong>：死链、ID 唯一、必填字段、TTL 过期、规则文件行数上限（R2、R3）。</li><li><strong>注入成本计量</strong>：单任务注入 token 中位数、同 ID 重复注入次数（R8）——这是唯一能反映"知识是否在拖慢 Agent"的指标。</li><li><strong>评测用例（evals）作为第一类知识</strong>：每条来自真实失败分类（E11、R4），与知识卡同库不同目录。</li><li><strong>来源与不可信内容标注</strong>：任何外部文本进库需来源 + 日期 + 可信度（E9、E15、E16、R13）。</li><li><strong>"拆分判据"</strong>：多 Agent 只在无共享隐式状态时启用（R10）。</li><li><strong>索引生成脚本与生成时间</strong>：manifest 必须可重建，禁止手写（§5.1 L3）。</li></ul>
+<hr>
+<h2>6. 证据表</h2>
+<table>
+<thead><tr><th>#</th><th>来源</th><th>日期</th><th>类型</th><th>性质</th><th>核验</th><th>关键结论</th></tr></thead>
+<tbody>
+<tr><td class="nw">E1</td><td>ETH Zurich《Evaluating AGENTS.md: Are Repository-Level Context Files Helpful for Coding Agents?》arXiv 2602.11988</td><td class="nw">2026-02</td><td class="nw">一手（论文）</td><td class="nw">事实</td><td class="nw">摘要级</td><td>LLM 生成的上下文文件降低成功率；人写版略升；推理成本 +20% 以上</td></tr>
+<tr><td class="nw">E2</td><td>Anthropic《Equipping agents for the real world with Agent Skills》</td><td class="nw">2025-10</td><td class="nw">一手（厂商）</td><td class="nw">事实</td><td class="nw">摘要级</td><td>SKILL.md 启动时只预载 name/description，正文按触发加载</td></tr>
+<tr><td class="nw">E3</td><td>Claude/Anthropic《Introducing Agent Skills》及开放标准公告</td><td>2025-10 / 2025-12-18</td><td class="nw">一手（厂商）</td><td class="nw">事实</td><td class="nw">摘要级</td><td>技能成为跨平台开放标准，目录化为纯文件</td></tr>
+<tr><td class="nw">E4</td><td>Claude Code 文档《How Claude remembers your project》</td><td class="nw">2025–2026</td><td class="nw">一手（文档）</td><td class="nw">事实</td><td class="nw">摘要级</td><td><code>CLAUDE.md</code> 递归向上读取、支持导入；<code>AGENTS.md</code> 需较新版本或从 <code>CLAUDE.md</code> 导入</td></tr>
+<tr><td class="nw">E5</td><td>Anthropic Engineering《Effective context engineering for AI agents》</td><td class="nw">2025-09</td><td class="nw">一手（厂商）</td><td class="nw">观点+事实</td><td class="nw">摘要级</td><td>追求"最小且信息充分"；JIT 检索；子 Agent 只回传 1–2k token 摘要</td></tr>
+<tr><td class="nw">E6</td><td>B. Böckeler《Context Engineering for Coding Agents》martinfowler.com</td><td class="nw">2026-02</td><td class="nw">一手（实践分析）</td><td class="nw">观点</td><td class="nw">摘要级</td><td>按加载时机分层；规则文件只放最常重复的通用约定；逐步累积</td></tr>
+<tr><td class="nw">E7</td><td>A. Karpathy，YC AI Startup School 演讲及 Sequoia Ascent 2026 总结</td><td>2025-06 / 2026</td><td>一手（演讲）+ 转引（总结）</td><td class="nw">观点</td><td class="nw">摘要级</td><td>Software 3.0：上下文窗口是新程序</td></tr>
+<tr><td class="nw">E8</td><td>Kent Beck，augmented coding 系列文章</td><td class="nw">2023–2025</td><td class="nw">一手（转引摘要）</td><td class="nw">观点</td><td class="nw">转引</td><td>TDD/小步/严格标准 + AI；探索成本下降</td></tr>
+<tr><td class="nw">E9</td><td>S. Willison《The lethal trifecta for AI agents》</td><td class="nw">2025-06-16</td><td class="nw">一手（博客）</td><td class="nw">观点（可验证的机制）</td><td class="nw">摘要级</td><td>私有数据 + 不可信内容 + 外发能力 = 可被注入窃取</td></tr>
+<tr><td class="nw">E10</td><td>S. Willison 关于 vibe coding 与 vibe engineering 的区分</td><td class="nw">2025</td><td class="nw">转引</td><td class="nw">观点</td><td class="nw">摘要级</td><td>区别在"是否保留工程纪律"</td></tr>
+<tr><td class="nw">E11</td><td>H. Husain，evals 与错误分析系列</td><td class="nw">2024–2025</td><td class="nw">一手（博客）</td><td class="nw">观点</td><td class="nw">摘要级</td><td>先手工分类真实 trace，再定指标；judge 需校准</td></tr>
+<tr><td class="nw">E12</td><td>Chroma Research《Context Rot》</td><td class="nw">2025</td><td class="nw">一手（厂商研究）</td><td class="nw">事实</td><td class="nw">摘要级</td><td>18 个前沿模型：输入越长性能越不稳定</td></tr>
+<tr><td class="nw">E13</td><td>Cemri et al.《Why Do Multi-Agent LLM Systems Fail?》arXiv 2503.13657</td><td class="nw">2025</td><td class="nw">一手（论文）</td><td class="nw">事实</td><td class="nw">摘要级</td><td>14 种失败模式 / 3 类；同模型改流程最多 +15.6%</td></tr>
+<tr><td class="nw">E14</td><td>Cognition《Multi-Agents: What's Actually Working》</td><td class="nw">2025</td><td class="nw">一手（厂商）</td><td class="nw">观点</td><td class="nw">摘要级</td><td>上下文割裂致冲突；无共享上下文的评审循环反而更好</td></tr>
+<tr><td class="nw">E15</td><td>Zou et al.《PoisonedRAG》USENIX Security</td><td class="nw">2025</td><td class="nw">一手（论文）</td><td class="nw">事实</td><td class="nw">摘要级</td><td>5 条恶意文本即可把百万级库的答案导向目标，ASR 91%–99%</td></tr>
+<tr><td class="nw">E16</td><td>OWASP Top 10 for LLM Applications</td><td class="nw">2025</td><td class="nw">一手（标准）</td><td class="nw">事实</td><td class="nw">摘要级</td><td>LLM01 提示注入、LLM04 数据与模型投毒</td></tr>
+<tr><td class="nw">E17</td><td>KET-RAG，arXiv 2502.09304</td><td class="nw">2025-02</td><td class="nw">一手（论文）</td><td class="nw">事实</td><td class="nw">摘要级</td><td>GraphRAG 索引 3.2MB 约 $21；推算 5GB 约 $33K</td></tr>
+<tr><td class="nw">E18</td><td>GraphRAG/LazyGraphRAG 成本与增量重建的第三方归纳</td><td class="nw">2025</td><td class="nw">转引</td><td class="nw">事实+观点</td><td class="nw">摘要级</td><td>社区报告生成与遍历成本极高；新增数据需重建社区</td></tr>
+<tr><td class="nw">E19</td><td>GitHub Blog《How to write a great agents.md: lessons from over 2,500 repositories》</td><td class="nw">2025</td><td class="nw">一手（平台数据）</td><td class="nw">事实</td><td class="nw">摘要级</td><td class="nw">采纳面广、写法差异大</td></tr>
+<tr><td class="nw">E20</td><td>Hacker News 关于 ETH 论文的讨论（含作者澄清）</td><td class="nw">2026-02</td><td class="nw">轶事 + 一手澄清</td><td class="nw">观点</td><td class="nw">摘要级</td><td>人写文件约 +4%；批评"规则无法强制，应用 lint"</td></tr>
+<tr><td class="nw">E21</td><td>Augment Code《Your agent's context is a junk drawer》</td><td class="nw">2026</td><td class="nw">转引（厂商）</td><td class="nw">观点</td><td class="nw">摘要级</td><td>引用 E1，主张精简上下文</td></tr>
+<tr><td class="nw">E22</td><td>Zenn 实践文《Personal Is Not the Model》</td><td class="nw">2026</td><td class="nw">一手（实践）</td><td class="nw">观点</td><td class="nw">摘要级</td><td>从 CLAUDE.md 删除进度/待办；保留陷阱与禁区</td></tr>
+<tr><td class="nw">E23</td><td>richdevtools《What belongs in CLAUDE.md》</td><td class="nw">2026</td><td class="nw">一手（实践）</td><td class="nw">观点</td><td class="nw">摘要级</td><td>事实进 rules、流程进 skill、必须发生进 hook</td></tr>
+<tr><td class="nw">E24</td><td>《The Specification as Quality Gate》arXiv 2603.25773</td><td class="nw">2026</td><td class="nw">一手（论文）</td><td class="nw">事实（小样本）</td><td class="nw">摘要级</td><td>同族模型互审"回声"而非纠错；作者自称方向性证据</td></tr>
+<tr><td class="nw">E25</td><td>ACM TOSEM《The Impact of LLM-Assistants on Software Developer Productivity》</td><td class="nw">2025–2026</td><td class="nw">一手（综述）</td><td class="nw">事实+观点</td><td class="nw">摘要级</td><td>LLM 代码应视为初稿；需测试与评审；开发者对上下文理解仍不信任</td></tr>
+<tr><td class="nw">E26</td><td>《Rediscovering Architectural Decision Records》</td><td class="nw">2026</td><td class="nw">一手（论文）</td><td class="nw">事实</td><td class="nw">摘要级</td><td>ADR 作为持久设计上下文可改善 LLM 代码生成</td></tr>
+<tr><td class="nw">E27</td><td>State of Docs 2025 / Write the Docs 相关调查归纳</td><td class="nw">2025</td><td class="nw">转引</td><td class="nw">事实</td><td class="nw">摘要级</td><td>文档被普遍认为重要，但投入与使用存在落差</td></tr>
+<tr><td class="nw">E28</td><td>AGENTS.md 文件数量从约 2 万增至约 140 万（学者统计）</td><td class="nw">2026</td><td class="nw">转引</td><td class="nw">事实（待核）</td><td class="nw">转引</td><td class="nw">采用爆发式增长</td></tr>
+<tr><td class="nw">E29</td><td>Karpathy"从未像现在这样感到落后"（2025-12）</td><td class="nw">2025-12</td><td class="nw">转引</td><td class="nw">观点</td><td class="nw">摘要级</td><td class="nw">能力跃迁的时间点判断</td></tr>
+<tr><td class="nw">E30</td><td>A. Osmani《Beyond Vibe Coding》</td><td class="nw">2025</td><td class="nw">一手（书/站点）</td><td class="nw">观点</td><td class="nw">摘要级</td><td>上下文需动态组装、要精确到版本与判据</td></tr>
+<tr><td class="nw">E31</td><td>Charity Majors / swyx（Latent Space）2025–2026 的团队知识管理表述</td><td class="nw">—</td><td class="nw">未取得</td><td class="nw">—</td><td class="nw">未核</td><td>本次检索只得到 MCP/可观测性相关转引，故不作归纳</td></tr>
+</tbody></table>
+<hr>
+<h2>7. 不确定与未核验</h2>
+<ol><li><strong>E1 的具体百分比</strong>（-2~-3%、+4%、+20%）来自对该论文的二手解读与作者在 HN 的澄清，未逐页读原文表格；方向可信，数值需回原文核对。</li><li><strong>E17 的 $33K</strong> 是论文按 5GB 体量做的<strong>外推</strong>，不是实测账单；用作"数量级"证据。</li><li><strong>论坛证据</strong>：本次只能读到搜索索引对 HN 讨论的转述，未直接打开帖子；因此 E20 归为"轶事 + 一手澄清"，不作为唯一依据。</li><li><strong>Charity Majors、swyx</strong> 的具体主张未取得一手来源（E31），本文刻意留白。</li><li><strong>"主流/宣传"的分档是我的判断</strong>，依据是"是否有内置工具支持 + 是否有可复现收益证据 + 成本是否被公开"；不同团队规模下会变化。</li></ol>
+<hr>
+<p>本文与 <code>docs/research/cko-research.md</code>（v0.1，2026-12-20）构成同一系列；v0.3 的每条规则都对应上文 R1–R13 中的一条触发条件。</p>
+</div></body></html>
