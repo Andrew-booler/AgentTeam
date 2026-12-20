@@ -31,14 +31,17 @@ internal static class Program
             Console.Error.WriteLine($"参数错误：{error}");
             Console.Error.WriteLine(
                 "用法：AgentTeam.Cli --base-url <url> --model <name> --credential-ref <target> --prompt <text> "
-                + "[--workspace <dir>] [--max-output-tokens 64] [--max-steps 3] [--tools default|none]");
+                + "[--workspace <dir>] [--storage <dir>] [--resume <runId>] "
+                + "[--max-output-tokens 64] [--max-steps 3] [--tools default|none]");
             return 2;
         }
 
-        var root = Path.Combine(
-            Path.GetTempPath(),
-            "agentteam-smoke",
-            DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"));
+        var root = options.Storage is null
+            ? Path.Combine(
+                Path.GetTempPath(),
+                "agentteam-smoke",
+                DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"))
+            : Path.GetFullPath(options.Storage);
 
         var workspace = options.Workspace ?? root;
         Directory.CreateDirectory(workspace);
@@ -48,10 +51,72 @@ internal static class Program
         var store = new SqliteAgentStore(storeOptions);
         await store.InitializeAsync();
         var artifacts = new SqliteArtifactStore(storeOptions);
+        var replayService = new RunReplayService(store);
 
-        var now = DateTimeOffset.UtcNow;
-        var session = new Session(Guid.NewGuid().ToString("N"), "smoke", workspace, now, now);
-        await store.CreateSessionAsync(session);
+        // 启动恢复：先标记上次异常退出遗留的未完成运行，再装载会话；同一进程只执行一次。
+        // 恢复失败不阻塞主流程（例如并发恢复抢占失败或库暂时繁忙），只记结构化日志。
+        IReadOnlyList<Run> recovered;
+        try
+        {
+            recovered = await new RunStartupRecovery(store).RunAsync();
+        }
+        catch (Exception exception)
+        {
+            recovered = [];
+            logger.LogError(
+                "startup.recoveryFailed errorCode={ErrorCode} exceptionType={ExceptionType} message={Message}",
+                DiagnosticCodes.UnhandledException,
+                exception.GetType().Name,
+                DiagnosticSanitizer.Sanitize(exception.Message));
+        }
+
+        if (recovered.Count > 0)
+        {
+            logger.LogWarning(
+                "startup.recovery count={Count} runIds={RunIds}",
+                recovered.Count,
+                string.Join(",", recovered.Select(item => item.Id)));
+        }
+
+        Console.WriteLine($"RECOVERY recovered={recovered.Count}");
+
+        Session session;
+        string? parentRunId = null;
+
+        if (options.ResumeRunId is not null)
+        {
+            var parent = await store.GetRunAsync(options.ResumeRunId);
+            if (parent is null)
+            {
+                Console.Error.WriteLine($"RESUME 找不到父运行：{options.ResumeRunId}");
+                return 2;
+            }
+
+            if (parent.Status != RunStatus.Interrupted)
+            {
+                Console.Error.WriteLine($"RESUME 父运行状态为 {parent.Status}，只有 Interrupted 可续跑");
+                return 2;
+            }
+
+            var existing = await store.GetSessionAsync(parent.SessionId);
+            if (existing is null)
+            {
+                Console.Error.WriteLine($"RESUME 会话不存在：{parent.SessionId}");
+                return 2;
+            }
+
+            session = existing;
+            parentRunId = parent.Id;
+            workspace = session.WorkspaceRoot;
+            Directory.CreateDirectory(workspace);
+            Console.WriteLine($"RESUME parent={parent.Id} session={session.Id} workspace={workspace}");
+        }
+        else
+        {
+            var now = DateTimeOffset.UtcNow;
+            session = new Session(Guid.NewGuid().ToString("N"), "smoke", workspace, now, now);
+            await store.CreateSessionAsync(session);
+        }
 
         var registry = new InMemoryProviderRegistry();
         registry.Upsert(new ProviderProfile(
@@ -91,6 +156,7 @@ internal static class Program
                 "smoke",
                 options.Prompt,
                 SystemPrompt: "你是最小验证助手。严格按用户要求执行，不要额外发挥。",
+                ParentRunId: parentRunId,
                 AgentId: "smoke"));
 
             Console.WriteLine(
@@ -106,7 +172,7 @@ internal static class Program
                     + $"output={cost.OutputTokens} estimated={Usd(cost.CostEstimatedUsd)} "
                     + $"settled={Usd(cost.CostSettledUsd)} compaction={Usd(cost.CostCompactionUsd)}");
 
-            foreach (var item in await store.ListItemsAsync(run.Id))
+            foreach (var item in (await replayService.LoadRunAsync(run.Id))?.Items ?? [])
             {
                 if (item.Kind is not (ItemKind.AssistantMessage or ItemKind.ToolResult or ItemKind.Approval))
                 {
@@ -357,7 +423,9 @@ internal static class Program
         string? Workspace,
         int MaxOutputTokens,
         int MaxSteps,
-        bool UseTools)
+        bool UseTools,
+        string? Storage = null,
+        string? ResumeRunId = null)
     {
         public static bool TryParse(string[] args, out CliOptions options, out string error)
         {
@@ -425,6 +493,8 @@ internal static class Program
                 || !string.Equals(toolsValue, "none", StringComparison.OrdinalIgnoreCase);
 
             values.TryGetValue("workspace", out var workspace);
+            values.TryGetValue("storage", out var storage);
+            values.TryGetValue("resume", out var resume);
 
             options = new CliOptions(
                 baseUrl,
@@ -434,7 +504,9 @@ internal static class Program
                 string.IsNullOrWhiteSpace(workspace) ? null : workspace,
                 maxOutputTokens,
                 maxSteps,
-                useTools);
+                useTools,
+                string.IsNullOrWhiteSpace(storage) ? null : storage,
+                string.IsNullOrWhiteSpace(resume) ? null : resume);
 
             error = string.Empty;
             return true;
