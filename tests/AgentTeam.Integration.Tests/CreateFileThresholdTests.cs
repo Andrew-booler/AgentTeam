@@ -184,18 +184,17 @@ public sealed class CreateFileThresholdTests
                 .OrderBy(name => name, StringComparer.Ordinal)
                 .ToArray());
 
-        var events = await harness.Store.ListEventsAsync("s-1");
-        var batchEvent = Assert.Single(events, item => item.Type == EventType.ApprovalBatchRequested);
+        // 批量请求先于同轮阈值内写入落库与执行，这里按期限等待状态稳定；断言口径不变。
+        var batchEvent = await WaitForEventAsync(harness, EventType.ApprovalBatchRequested);
         using (var payload = JsonDocument.Parse(batchEvent.PayloadJson))
         {
             Assert.Equal(2, payload.RootElement.GetProperty("count").GetInt32());
         }
 
-        for (var index = 1; index <= 10; index++)
-        {
-            var name = $"f{index:00}.txt";
-            Assert.True(File.Exists(Path.Combine(harness.Workspace, name)), $"{name} 应在阈值内自动落盘");
-        }
+        await WaitUntilAsync(
+            () => Enumerable.Range(1, 10).All(index =>
+                File.Exists(Path.Combine(harness.Workspace, $"f{index:00}.txt"))),
+            "同轮阈值内的 f01–f10 未在期限内自动落盘");
 
         Assert.False(File.Exists(Path.Combine(harness.Workspace, "f11.txt")));
         Assert.False(File.Exists(Path.Combine(harness.Workspace, "f12.txt")));
@@ -381,6 +380,43 @@ public sealed class CreateFileThresholdTests
                 return payload.RootElement.GetProperty("count").GetInt32();
             })
             .ToArray();
+    }
+
+    private static async Task<AgentEvent> WaitForEventAsync(Harness harness, EventType type)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+
+        while (DateTime.UtcNow < deadline)
+        {
+            var matches = (await harness.Store.ListEventsAsync("s-1"))
+                .Where(item => item.Type == type)
+                .ToArray();
+            if (matches.Length > 0)
+            {
+                return Assert.Single(matches);
+            }
+
+            await Task.Delay(10);
+        }
+
+        throw new TimeoutException($"事件 {type} 未在预期时间内落库");
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, string message)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+
+        while (DateTime.UtcNow < deadline)
+        {
+            if (condition())
+            {
+                return;
+            }
+
+            await Task.Delay(10);
+        }
+
+        throw new TimeoutException(message);
     }
 
     private static async Task<List<ApprovalRequest>> WaitForPendingAsync(
