@@ -96,7 +96,8 @@ internal sealed class AppComposition :
             Approvals,
             artifacts: artifacts,
             options: new LoopOptions(),
-            readBoundary: new ReadBoundary(_workspaceRoot, readPolicy.Current));
+            readBoundary: new ReadBoundary(_workspaceRoot, readPolicy.Current),
+            providers: registry);
     }
 
     public SqliteAgentStore Store { get; }
