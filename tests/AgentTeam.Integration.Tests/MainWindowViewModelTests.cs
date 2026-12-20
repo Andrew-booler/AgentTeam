@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -458,9 +459,59 @@ public sealed class MainWindowViewModelTests : IDisposable
         Assert.False(viewModel.IsBusy);
     }
 
+    /// <summary>
+    /// 提交任务后，界面状态（IsBusy、状态栏、消息集合）必须回到 UI 线程再发通知。
+    /// 修复前 SendAsync 的延续落在线程池上，IsBusy 通知直接触发 CanExecuteChanged，
+    /// Avalonia 读取 Button.Command 时校验线程失败，进程退出码 134。
+    /// </summary>
+    [Fact]
+    public async Task Send_dispatches_ui_state_updates_back_to_the_ui_thread()
+    {
+        var session = await CreateSessionAsync("跨线程", DateTimeOffset.UtcNow);
+        var run = await CreateRunAsync(session, RunStatus.Completed, steps: 1);
+        await AppendItemAsync(run, 1, ItemKind.AssistantMessage, "assistant", """{"text":"完成"}""");
+
+        using var ui = new ThreadedUiDispatcher();
+        var viewModel = CreateViewModel(new DelayedRunner(run), ui: ui);
+        await viewModel.InitializeAsync();
+        await ui.WaitForIdleAsync();
+        ui.Reset();
+
+        var isBusyNotifyThread = 0;
+        var offUiThreadNotifications = new List<string>();
+        viewModel.PropertyChanged += (_, args) =>
+        {
+            ui.RecordCallbackThread();
+            if (!ui.IsOnUiThread)
+            {
+                offUiThreadNotifications.Add(args.PropertyName ?? string.Empty);
+            }
+
+            if (args.PropertyName == nameof(MainWindowViewModel.IsBusy))
+            {
+                isBusyNotifyThread = Environment.CurrentManagedThreadId;
+            }
+        };
+        viewModel.Messages.CollectionChanged += (_, _) => ui.RecordCallbackThread();
+
+        viewModel.InputText = "列一下目录";
+        await viewModel.SendAsync();
+        await ui.WaitForIdleAsync();
+
+        Assert.Empty(offUiThreadNotifications);
+        Assert.Equal(0, ui.ForeignCallbackCount);
+        Assert.Equal(ui.UiThreadId, isBusyNotifyThread);
+        Assert.True(ui.ForeignPostCount > 0);
+        Assert.False(viewModel.IsBusy);
+        Assert.Contains("Completed", viewModel.StatusText);
+        Assert.Single(viewModel.Messages);
+        Assert.Equal(string.Empty, viewModel.InputText);
+    }
+
     private MainWindowViewModel CreateViewModel(
         ISessionRunner? runner = null,
-        FakeApprovalGateway? approvals = null)
+        FakeApprovalGateway? approvals = null,
+        IUiDispatcher? ui = null)
     {
         var service = new ChangeSetService(_store, new SqliteArtifactStore(new StoreOptions(_root)));
 
@@ -470,7 +521,8 @@ public sealed class MainWindowViewModelTests : IDisposable
             new StoreSessionCreator(_store, _root),
             "读取档位：DenyOutside",
             approvals ?? new FakeApprovalGateway(),
-            new StoreChangeSetGateway(_store, service));
+            new StoreChangeSetGateway(_store, service),
+            ui);
     }
 
     private async Task<Session> CreateSessionAsync(string title, DateTimeOffset updatedAt)
@@ -551,6 +603,119 @@ public sealed class MainWindowViewModelTests : IDisposable
 
     private static string Sha256(string text)
         => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+
+    /// <summary>在线程池上完成，让 SendAsync 的延续真正脱离调用线程，复现跨线程更新路径。</summary>
+    private sealed class DelayedRunner(Run result) : ISessionRunner
+    {
+        public async Task<Run> RunAsync(
+            string sessionId,
+            string userPrompt,
+            CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(20, cancellationToken).ConfigureAwait(false);
+            return result;
+        }
+    }
+
+    /// <summary>
+    /// 单线程 UI 调度替身：所有排队的界面更新都在同一个工作线程上执行，
+    /// 用来验证视图模型把后台线程产生的通知交回 UI 线程，而不是就地触发。
+    /// </summary>
+    private sealed class ThreadedUiDispatcher : IUiDispatcher, IDisposable
+    {
+        private readonly BlockingCollection<Action> _queue = new();
+        private readonly Thread _worker;
+        private int _foreignPostCount;
+
+        public ThreadedUiDispatcher()
+        {
+            using var ready = new ManualResetEventSlim();
+            _worker = new Thread(() =>
+            {
+                UiThreadId = Environment.CurrentManagedThreadId;
+                ready.Set();
+                foreach (var action in _queue.GetConsumingEnumerable())
+                {
+                    action();
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "fake-ui-thread"
+            };
+
+            _worker.Start();
+            ready.Wait();
+        }
+
+        public int UiThreadId { get; private set; }
+
+        public int ForeignPostCount => Volatile.Read(ref _foreignPostCount);
+
+        private List<int> ForeignCallbackThreads { get; } = [];
+
+        public int ForeignCallbackCount
+        {
+            get
+            {
+                lock (ForeignCallbackThreads)
+                {
+                    return ForeignCallbackThreads.Count;
+                }
+            }
+        }
+
+        public bool IsOnUiThread => Environment.CurrentManagedThreadId == UiThreadId;
+
+        public void Post(Action action)
+        {
+            if (IsOnUiThread)
+            {
+                action();
+                return;
+            }
+
+            Interlocked.Increment(ref _foreignPostCount);
+            _queue.Add(action);
+        }
+
+        public void RecordCallbackThread()
+        {
+            var threadId = Environment.CurrentManagedThreadId;
+            if (threadId == UiThreadId)
+            {
+                return;
+            }
+
+            lock (ForeignCallbackThreads)
+            {
+                ForeignCallbackThreads.Add(threadId);
+            }
+        }
+
+        public Task WaitForIdleAsync()
+        {
+            var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _queue.Add(() => idle.SetResult());
+            return idle.Task;
+        }
+
+        public void Reset()
+        {
+            Interlocked.Exchange(ref _foreignPostCount, 0);
+            lock (ForeignCallbackThreads)
+            {
+                ForeignCallbackThreads.Clear();
+            }
+        }
+
+        public void Dispose()
+        {
+            _queue.CompleteAdding();
+            _worker.Join(TimeSpan.FromSeconds(5));
+            _queue.Dispose();
+        }
+    }
 
     private sealed class FakeRunner(Run? result) : ISessionRunner
     {
