@@ -25,7 +25,8 @@ public partial class App : Application
                 composition,
                 composition.ReadPolicyText,
                 composition,
-                composition);
+                composition,
+                new AvaloniaUiDispatcher());
 
             desktop.MainWindow = new MainWindow { DataContext = viewModel };
             desktop.Exit += (_, _) => composition.Dispose();

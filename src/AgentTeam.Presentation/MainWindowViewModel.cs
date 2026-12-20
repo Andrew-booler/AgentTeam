@@ -56,6 +56,29 @@ public interface IChangeSetGateway
     Task<WithdrawResult> WithdrawAsync(string runId, CancellationToken cancellationToken = default);
 }
 
+/// <summary>
+/// UI 线程调度：表现层不引用 UI 框架，由组合根注入具体实现（桌面端为 Dispatcher.UIThread）。
+/// 后台线程产生的界面通知必须经此回到 UI 线程，否则 Avalonia 会因跨线程访问控件抛异常。
+/// </summary>
+public interface IUiDispatcher
+{
+    /// <summary>当前是否在 UI 线程上；为真时调用方可直接同步执行。</summary>
+    bool IsOnUiThread { get; }
+
+    /// <summary>把界面更新排到 UI 线程；已处于 UI 线程时应直接执行。</summary>
+    void Post(Action action);
+}
+
+/// <summary>不切线程的调度实现：已处于 UI 线程（或测试/无界面宿主）时使用，行为与直接调用一致。</summary>
+public sealed class InlineUiDispatcher : IUiDispatcher
+{
+    public static InlineUiDispatcher Instance { get; } = new();
+
+    public bool IsOnUiThread => true;
+
+    public void Post(Action action) => action();
+}
+
 public sealed record SessionRow(Session Session)
 {
     public string Title => Session.Title;
@@ -133,6 +156,7 @@ public sealed class MainWindowViewModel : ObservableObject
     private readonly IChangeSetGateway _changeSets;
     private readonly RunReplayService _replays;
     private readonly string _readPolicyText;
+    private readonly IUiDispatcher _ui;
 
     private SessionRow? _selectedSession;
     private string _inputText = string.Empty;
@@ -156,7 +180,8 @@ public sealed class MainWindowViewModel : ObservableObject
         ISessionCreator sessions,
         string readPolicyText,
         IApprovalGateway approvals,
-        IChangeSetGateway changeSets)
+        IChangeSetGateway changeSets,
+        IUiDispatcher? ui = null)
     {
         _store = store;
         _runner = runner;
@@ -164,6 +189,7 @@ public sealed class MainWindowViewModel : ObservableObject
         _readPolicyText = readPolicyText;
         _approvals = approvals;
         _changeSets = changeSets;
+        _ui = ui ?? InlineUiDispatcher.Instance;
         _replays = new RunReplayService(store);
 
         SendCommand = new AsyncCommand(SendAsync, () => !IsBusy && SelectedSession is not null);
@@ -288,7 +314,7 @@ public sealed class MainWindowViewModel : ObservableObject
         {
             if (SetField(ref _canWithdraw, value))
             {
-                WithdrawCommand.RaiseCanExecuteChanged();
+                OnUi(WithdrawCommand.RaiseCanExecuteChanged);
             }
         }
     }
@@ -300,7 +326,7 @@ public sealed class MainWindowViewModel : ObservableObject
         {
             if (SetField(ref _isWithdrawing, value))
             {
-                WithdrawCommand.RaiseCanExecuteChanged();
+                OnUi(WithdrawCommand.RaiseCanExecuteChanged);
             }
         }
     }
@@ -314,9 +340,12 @@ public sealed class MainWindowViewModel : ObservableObject
         {
             if (SetField(ref _isBusy, value))
             {
-                SendCommand.RaiseCanExecuteChanged();
-                NewSessionCommand.RaiseCanExecuteChanged();
-                AbortCommand.RaiseCanExecuteChanged();
+                OnUi(() =>
+                {
+                    SendCommand.RaiseCanExecuteChanged();
+                    NewSessionCommand.RaiseCanExecuteChanged();
+                    AbortCommand.RaiseCanExecuteChanged();
+                });
             }
         }
     }
@@ -331,16 +360,57 @@ public sealed class MainWindowViewModel : ObservableObject
                 return;
             }
 
-            SendCommand.RaiseCanExecuteChanged();
+            OnUi(SendCommand.RaiseCanExecuteChanged);
             _ = LoadMessagesSafelyAsync();
         }
     }
 
+    /// <summary>
+    /// 界面通知统一走 UI 调度：运行期间的 await 用了 ConfigureAwait(false)，
+    /// 延续可能落在线程池上，直接触发 PropertyChanged 会让绑定在非 UI 线程改控件而崩溃。
+    /// </summary>
+    protected override void RaisePropertyChanged(string? propertyName = null)
+    {
+        if (_ui.IsOnUiThread)
+        {
+            base.RaisePropertyChanged(propertyName);
+            return;
+        }
+
+        _ui.Post(() => base.RaisePropertyChanged(propertyName));
+    }
+
+    /// <summary>在 UI 线程上执行界面更新；已在 UI 线程时同步执行，不改变调用方的时序语义。</summary>
+    private void OnUi(Action action)
+    {
+        if (_ui.IsOnUiThread)
+        {
+            action();
+            return;
+        }
+
+        _ui.Post(action);
+    }
+
+    /// <summary>整体替换集合内容：先在当前线程取好快照，再一次性落到 UI 线程，避免逐项跨线程通知。</summary>
+    private void ApplyItems<T>(ObservableCollection<T> target, IEnumerable<T> items)
+    {
+        var rows = items as IReadOnlyList<T> ?? items.ToList();
+        OnUi(() =>
+        {
+            target.Clear();
+            foreach (var row in rows)
+            {
+                target.Add(row);
+            }
+        });
+    }
+
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        await RefreshSessionsAsync(cancellationToken).ConfigureAwait(false);
+        var rows = await RefreshSessionsCoreAsync(cancellationToken).ConfigureAwait(false);
 
-        var first = Sessions.FirstOrDefault();
+        var first = _selectedSession ?? rows.FirstOrDefault();
         if (first is null)
         {
             return;
@@ -348,36 +418,47 @@ public sealed class MainWindowViewModel : ObservableObject
 
         _selectedSession = first;
         RaisePropertyChanged(nameof(SelectedSession));
+        OnUi(SendCommand.RaiseCanExecuteChanged);
         await LoadMessagesAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task RefreshSessionsAsync(CancellationToken cancellationToken = default)
+    public Task RefreshSessionsAsync(CancellationToken cancellationToken = default)
+        => RefreshSessionsCoreAsync(cancellationToken);
+
+    /// <summary>
+    /// 读取会话列表并整体刷新集合；选中项按行快照判定，不依赖集合在 UI 线程上已应用，
+    /// 因为后台线程刷新时集合更新是排到 UI 线程执行的。
+    /// </summary>
+    private async Task<IReadOnlyList<SessionRow>> RefreshSessionsCoreAsync(CancellationToken cancellationToken)
     {
         var selectedId = SelectedSession?.Session.Id;
         var sessions = await _store.ListSessionsAsync(cancellationToken).ConfigureAwait(false);
+        var rows = sessions
+            .OrderByDescending(item => item.UpdatedAt)
+            .Select(item => new SessionRow(item))
+            .ToList();
 
-        Sessions.Clear();
-        foreach (var session in sessions.OrderByDescending(item => item.UpdatedAt))
-        {
-            Sessions.Add(new SessionRow(session));
-        }
+        ApplyItems(Sessions, rows);
 
         if (selectedId is not null)
         {
-            var match = Sessions.FirstOrDefault(row => row.Session.Id == selectedId);
+            var match = rows.FirstOrDefault(row => row.Session.Id == selectedId);
             if (match is not null)
             {
                 _selectedSession = match;
                 RaisePropertyChanged(nameof(SelectedSession));
+                OnUi(SendCommand.RaiseCanExecuteChanged);
             }
         }
+
+        return rows;
     }
 
     public async Task LoadMessagesAsync(CancellationToken cancellationToken = default)
     {
-        Messages.Clear();
         if (SelectedSession is null)
         {
+            OnUi(Messages.Clear);
             _currentRunId = null;
             await RefreshChangeSetAsync(cancellationToken).ConfigureAwait(false);
             return;
@@ -393,13 +474,16 @@ public sealed class MainWindowViewModel : ObservableObject
             await ApplyRunDiagnosticAsync(latest, cancellationToken).ConfigureAwait(false);
         }
 
+        var rows = new List<MessageRow>();
         foreach (var replay in replays)
         {
             foreach (var item in replay.Items)
             {
-                Messages.Add(new MessageRow(FormatHeader(item), ExtractText(item), item.Kind == ItemKind.ToolResult));
+                rows.Add(new MessageRow(FormatHeader(item), ExtractText(item), item.Kind == ItemKind.ToolResult));
             }
         }
+
+        ApplyItems(Messages, rows);
 
         await RefreshChangeSetAsync(cancellationToken).ConfigureAwait(false);
         await RefreshCostAsync(cancellationToken).ConfigureAwait(false);
@@ -448,7 +532,7 @@ public sealed class MainWindowViewModel : ObservableObject
     /// <summary>按当前运行装载变更集；无变更集时清空面板并显示“变更集：无”。</summary>
     public async Task RefreshChangeSetAsync(CancellationToken cancellationToken = default)
     {
-        ChangeSetFiles.Clear();
+        OnUi(ChangeSetFiles.Clear);
 
         ChangeSet? changeSet = null;
         if (_currentRunId is not null)
@@ -463,15 +547,16 @@ public sealed class MainWindowViewModel : ObservableObject
             ChangeSetSummaryText = "变更集：无";
             WithdrawSummary = string.Empty;
             ConflictFilesText = string.Empty;
-            WithdrawFiles.Clear();
+            OnUi(WithdrawFiles.Clear);
             return;
         }
 
         var files = await _changeSets.ListFilesAsync(changeSet.Id, cancellationToken).ConfigureAwait(false);
-        foreach (var file in files.OrderBy(item => item.Path, StringComparer.OrdinalIgnoreCase))
-        {
-            ChangeSetFiles.Add(new ChangeSetFileRow(file));
-        }
+        ApplyItems(
+            ChangeSetFiles,
+            files
+                .OrderBy(item => item.Path, StringComparer.OrdinalIgnoreCase)
+                .Select(item => new ChangeSetFileRow(item)));
 
         HasChangeSet = true;
         CanWithdraw = changeSet.Status is ChangeSetStatus.PendingReview or ChangeSetStatus.Reviewed;
@@ -483,14 +568,12 @@ public sealed class MainWindowViewModel : ObservableObject
     /// <summary>把审批服务的挂起列表投影为界面行；弹窗可见性由 HasPendingApprovals 决定。</summary>
     public Task RefreshPendingApprovalsAsync(CancellationToken cancellationToken = default)
     {
-        PendingApprovals.Clear();
-        foreach (var request in _approvals.Pending.OrderBy(item => item.RequestedAt))
-        {
-            PendingApprovals.Add(new ApprovalRow(request));
-        }
+        ApplyItems(
+            PendingApprovals,
+            _approvals.Pending.OrderBy(item => item.RequestedAt).Select(item => new ApprovalRow(item)));
 
         RaisePropertyChanged(nameof(HasPendingApprovals));
-        CancelApprovalsCommand.RaiseCanExecuteChanged();
+        OnUi(CancelApprovalsCommand.RaiseCanExecuteChanged);
         return Task.CompletedTask;
     }
 
@@ -585,14 +668,14 @@ public sealed class MainWindowViewModel : ObservableObject
         }
 
         var session = await _sessions.CreateAsync($"新会话 {DateTime.Now:MM-dd HH:mm}").ConfigureAwait(false);
-        await RefreshSessionsAsync().ConfigureAwait(false);
+        var rows = await RefreshSessionsCoreAsync(CancellationToken.None).ConfigureAwait(false);
 
-        var row = Sessions.FirstOrDefault(item => item.Session.Id == session.Id);
+        var row = rows.FirstOrDefault(item => item.Session.Id == session.Id);
         if (row is not null)
         {
             _selectedSession = row;
             RaisePropertyChanged(nameof(SelectedSession));
-            SendCommand.RaiseCanExecuteChanged();
+            OnUi(SendCommand.RaiseCanExecuteChanged);
             await LoadMessagesAsync().ConfigureAwait(false);
         }
     }
@@ -657,16 +740,13 @@ public sealed class MainWindowViewModel : ObservableObject
         IsWithdrawing = true;
         WithdrawSummary = "正在撤回…";
         ConflictFilesText = string.Empty;
-        WithdrawFiles.Clear();
+        OnUi(WithdrawFiles.Clear);
 
         try
         {
             var result = await _changeSets.WithdrawAsync(_currentRunId).ConfigureAwait(false);
 
-            foreach (var file in result.Files)
-            {
-                WithdrawFiles.Add(new WithdrawFileRow(file));
-            }
+            ApplyItems(WithdrawFiles, result.Files.Select(file => new WithdrawFileRow(file)));
 
             var restored = result.Files.Count(file => file.Outcome == "restored");
             var deleted = result.Files.Count(file => file.Outcome == "deleted");
