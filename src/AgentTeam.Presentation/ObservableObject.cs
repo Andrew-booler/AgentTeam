@@ -20,6 +20,6 @@ public abstract class ObservableObject : INotifyPropertyChanged
         return true;
     }
 
-    protected void RaisePropertyChanged([CallerMemberName] string? propertyName = null)
+    protected virtual void RaisePropertyChanged([CallerMemberName] string? propertyName = null)
         => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
 }
