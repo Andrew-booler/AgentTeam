@@ -220,7 +220,7 @@ internal static class Program
 
         var client = new OpenAiModelClient(http, registry, new WindowsCredentialResolver());
         var sources = new CliEvalModels(client, modelNames);
-        var runner = new EvalRunner(store, sources, artifacts);
+        var runner = new EvalRunner(store, sources, artifacts, scripts: EvalSampleScripts.Create());
 
         var runs = new List<(EvalRun Run, IReadOnlyList<EvalTaskResult> Results, EvalRunStatistics Statistics)>();
         foreach (var profile in profiles)
