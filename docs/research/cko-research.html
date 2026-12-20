@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工程团队知识管理：外部证据与本团队 5 条建议（2026-12-20）</title>
+<style>
+  :root{
+    --ink:#1a1c1f; --muted:#5c636b; --line:#d8dce1; --line2:#e8ebee;
+    --bg:#ffffff; --soft:#f6f7f8; --accent:#1f4e79; --warn:#8a4b00; --bad:#8b1d1d;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{margin:0;background:#eceef0;color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",Roboto,sans-serif;
+    font-size:14px;line-height:1.62;}
+  .page{max-width:980px;margin:24px auto;background:var(--bg);padding:44px 52px 56px;
+    box-shadow:0 1px 3px rgba(0,0,0,.08),0 12px 30px rgba(0,0,0,.06);}
+  header{border-bottom:2px solid var(--ink);padding-bottom:14px;margin-bottom:22px}
+  h1{font-size:24px;line-height:1.3;margin:0 0 8px;letter-spacing:.2px}
+  .sub{color:var(--muted);font-size:12.5px}
+  .sub b{color:var(--ink);font-weight:600}
+  h2{font-size:16px;margin:30px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+  h3{font-size:13.5px;margin:18px 0 6px;color:var(--accent)}
+  p{margin:6px 0}
+  ol,ul{margin:6px 0 6px 20px;padding:0}
+  li{margin:4px 0}
+  .lead{font-weight:600}
+  .tldr{counter-reset:c;margin:10px 0 0}
+  .tldr>li{list-style:none;position:relative;padding:9px 0 9px 40px;border-bottom:1px dashed var(--line2)}
+  .tldr>li:last-child{border-bottom:0}
+  .tldr>li::before{counter-increment:c;content:counter(c);position:absolute;left:0;top:9px;
+    width:24px;height:24px;border-radius:50%;background:var(--ink);color:#fff;font-size:12px;
+    font-weight:600;display:flex;align-items:center;justify-content:center}
+  table{width:100%;border-collapse:collapse;margin:8px 0 4px;font-size:12px}
+  th,td{border:1px solid var(--line);padding:6px 8px;vertical-align:top;text-align:left}
+  th{background:var(--soft);font-weight:600;font-size:11.5px;color:#30363c}
+  td.y{white-space:nowrap;color:var(--muted);font-variant-numeric:tabular-nums}
+  a{color:var(--accent);text-decoration:none;border-bottom:1px solid rgba(31,78,121,.28);word-break:break-all}
+  a:hover{background:#eef3f8}
+  .tag{display:inline-block;font-size:10.5px;line-height:1.5;padding:0 5px;border-radius:3px;
+    border:1px solid var(--line);color:var(--muted);background:#fafbfc;white-space:nowrap}
+  .tag.ok{color:#1d5b32;border-color:#bcd9c5;background:#f0f8f2}
+  .tag.mid{color:var(--warn);border-color:#e6d2b5;background:#fdf7ef}
+  .tag.no{color:var(--bad);border-color:#e5c4c4;background:#fbf1f1}
+  .box{background:var(--soft);border-left:3px solid var(--ink);padding:10px 14px;margin:12px 0;font-size:12.5px}
+  .box.warn{border-left-color:var(--warn)}
+  .cards{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:10px 0}
+  .card{border:1px solid var(--line);padding:12px 14px;background:#fff}
+  .card h4{margin:0 0 6px;font-size:13px;line-height:1.45}
+  .card h4 .n{color:var(--accent);margin-right:6px}
+  .card dl{margin:0;font-size:12px}
+  .card dt{color:var(--muted);float:left;clear:left;width:44px}
+  .card dd{margin:0 0 4px 48px}
+  .card.wide{grid-column:1 / -1}
+  .small{font-size:11.5px;color:var(--muted)}
+  .foot{margin-top:26px;padding-top:12px;border-top:1px solid var(--line);font-size:11px;color:var(--muted)}
+  @media print{
+    body{background:#fff;font-size:10pt}
+    .page{max-width:none;margin:0;padding:0;box-shadow:none}
+    h2{page-break-after:avoid} table{page-break-inside:auto} tr{page-break-inside:avoid}
+    a{color:#000;border-bottom:0}
+    @page{size:A4;margin:14mm 13mm}
+  }
+  @media (max-width:760px){.page{padding:24px 18px}.cards{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="page">
+
+<header>
+  <h1>工程团队知识管理：外部证据与本团队 5 条建议</h1>
+  <div class="sub">
+    调研日期 <b>2026-12-20</b> ｜ 委托人：需求分析（Rain） ｜ 检索：内置联网搜索，未调用 Tavily ｜
+    范围：复盘与行动项 · 知识资产治理 · 多 Agent 记忆与注入 · 指导与流程边界 · 失败模式 ｜
+    <b>未改动仓库任何已跟踪文件</b>
+  </div>
+</header>
+
+<h2>一、一页结论</h2>
+<ol class="tldr">
+  <li><span class="lead">复盘的产出单位是「闭环的行动项」，不是文档。</span>blameless 的实质是保住证据链（怕被罚的人会隐去最关键细节），不是对结果不追责。可执行的硬约束只有三条：单次行动项有上限、每条有 owner 与期限、全部进同一块看板核销。<span class="small">（A1–A6）</span></li>
+
+  <li><span class="lead">知识资产要按「产品」而非「文档」管理：稳定 ID、版本、owner、consumer、TTL、去重键，六项缺一就不该被 Agent 当作依据。</span>成熟做法已把这六项工程化：目录化登记（owner 必填、指向团队）、提案编号 + 状态机、决策只增不改、溯源三元组。<span class="small">（B1–B5）</span></li>
+
+  <li><span class="lead">注入要「按需」，不是「尽量全」。</span>上下文变长会让所有前沿模型非均匀退化（18 个模型实测），中间位置的信息最易丢；子 Agent 应只回传摘要；跨 Agent 的记忆要么共享完整轨迹、要么就别拆。<span class="small">（C1–C7）</span></li>
+
+  <li><span class="lead">指导与治理都必须自带退出条件。</span>enabling 模式的成败标准是「对方几周后不再需要我」，且明确「不是来写标准并确保合规」；指导一旦变成常设审批闸门，就同时变成瓶颈与知识警察。<span class="small">（D1–D2）</span></li>
+
+  <li><span class="lead">五种失败模式都有可观测前兆，且都该用结构而非态度去防：</span>CKO 瓶颈＝写入权集中在单点；知识警察＝以合规为名的拦截；文档腐烂＝无 owner / 无 TTL；冗余＝多事实源 + 全量注入；指标 gaming＝用数量考核知识工作。<span class="small">（见第三节对照表）</span></li>
+
+  <li><span class="lead">对本团队：现有 v1 知识方案方向正确，缺的是「消费侧」与「闭环侧」。</span>已有单一事实源、六字段卡、阈值升级、不上向量库；缺 owner/consumer 字段、缺 TTL 到期巡检、缺「复盘→行动项→看板」回路、缺防 gaming 的度量口径。<span class="small">（见第四节）</span></li>
+</ol>
+
+<div class="box">
+  <b>一句话取舍：</b>知识管理的成本不在「写」，而在「读的人凭什么相信它现在还对」。因此 ID、owner、有效期、consumer 这四项不是元数据装饰，而是让知识可被引用、可被淘汰的最小契约。
+</div>
+
+<h2>二、证据表</h2>
+<p class="small">核验级别：<span class="tag ok">摘要级</span> 已读到搜索索引返回的原文摘要／PDF 正文片段，未逐页通读；
+<span class="tag mid">转引</span> 通过二手材料引用一手结论；<span class="tag no">未联网核</span> 经典著作，凭既有知识引用，未能在本次会话核到原文页。</p>
+
+<h3>A. 复盘、incident review 与 action item 跟踪</h3>
+<table>
+  <thead><tr><th style="width:23%">来源</th><th style="width:6%">年份</th><th>关键结论</th><th style="width:9%">核验</th></tr></thead>
+  <tbody>
+  <tr><td>John Allspaw，《Blameless PostMortems and a Just Culture》，Etsy Code as Craft<br><a href="https://codeascraft.com/2012/05/22/blameless-postmortems/">codeascraft.com</a></td><td class="y">2012</td>
+    <td>工程师若担心被惩罚，会隐藏调查最需要的细节；免责是为了让「当时的判断依据」完整暴露，从而改系统而不是改人。</td><td><span class="tag ok">摘要级</span></td></tr>
+  <tr><td>Google SRE Book，第 15 章《Postmortem Culture: Learning from Failure》<br><a href="https://sre.google/sre-book/postmortem-culture/">sre.google/sre-book</a></td><td class="y">2016</td>
+    <td>把「从故障中学习」制度化为可访问的复盘文档 + 必须跟到底的行动项；缺少被跟踪的行动项，学习就不会落回系统。</td><td><span class="tag ok">摘要级</span></td></tr>
+  <tr><td>J. Lunney &amp; S. Lueder，《Postmortem Action Items: Plan the Work and Work the Plan》，;login: 42(1)<br><a href="https://static.googleusercontent.com/media/sre.google/zh-CN/static/pdf/login_spring17_09_lunney.pdf">PDF</a></td><td class="y">2017</td>
+    <td>行动项要分级（P0/P1/P2）并真正排期执行；判断口径是「系统本不该允许这样失败」，而非找一个最接近的人。</td><td><span class="tag ok">摘要级</span></td></tr>
+  <tr><td>PagerDuty Ops Guides《Postmortem Best Practices: Accountability》<br><a href="https://docs.pagerduty.com/ops-guides/postmortem-best-practices/accountability">docs.pagerduty.com</a></td><td class="y">持续更新</td>
+    <td>行动项必须有 owner 与期限（示例政策：Sev-1 15 天、Sev-2 30 天），开在工单系统里并由管理层参与排期；风险是行动项过多，应只留少数高影响项。</td><td><span class="tag ok">摘要级</span></td></tr>
+  <tr><td>《Software Engineering at Google》第 2 章<br><a href="https://abseil.io/resources/swe-book/html/ch02.html">abseil.io</a></td><td class="y">2020</td>
+    <td>复盘不能是道歉、借口或甩锅清单；必须写清「学到了什么、将因此改变什么」，并确保改变真的被执行。</td><td><span class="tag ok">摘要级</span></td></tr>
+  <tr><td>Etsy《Debriefing Facilitation Guide for Blameless Postmortems》<br><a href="https://codeascraft.com/2016/11/17/debriefing-facilitation-guide/">codeascraft.com</a></td><td class="y">2016</td>
+    <td>复盘质量取决于主持技术：把叙事从「谁做的」引导到「他当时掌握什么信息、为什么这看起来合理」。</td><td><span class="tag mid">转引</span></td></tr>
+  </tbody>
+</table>
+
+<h3>B. 知识资产治理：稳定 ID、版本、owner、consumer、TTL、去重</h3>
+<table>
+  <thead><tr><th style="width:23%">来源</th><th style="width:6%">年份</th><th>关键结论</th><th style="width:9%">核验</th></tr></thead>
+  <tbody>
+  <tr><td>《Software Engineering at Google》第 10 章《Documentation》<br><a href="https://abseil.io/resources/swe-book/html/ch10.html">abseil.io</a></td><td class="y">2020</td>
+    <td>文档当代码：进版本控制、有明确 owner、像代码一样评审、定期评估；无主文档必然腐烂；要规范化唯一来源、合并并废弃重复文档；读者分「找具体答案的」与「碰巧看到的」，形态要分开。</td><td><span class="tag ok">摘要级</span></td></tr>
+  <tr><td>Backstage Software Catalog 描述符格式<br><a href="https://backstage.io/docs/features/software-catalog/descriptor-format">backstage.io</a></td><td class="y">2020–</td>
+    <td><code>spec.owner</code> 为必填，实践上应指向团队而非个人（人员流动后仍有效）；<code>lifecycle</code>／<code>type</code>／<code>system</code> 表达生命周期与归属；实体间引用使用稳定名（kind:namespace/name）而非路径。</td><td><span class="tag mid">转引</span></td></tr>
+  <tr><td>PEP 1《PEP Purpose and Guidelines》<br><a href="https://peps.python.org/pep-0001/">peps.python.org</a></td><td class="y">2000–</td>
+    <td>永久编号 + 显式状态机（Draft/Accepted/Final/Superseded/Withdrawn）+ 版本库历史即审计记录：编号永不复用，状态可退场，正文可追溯。</td><td><span class="tag ok">摘要级</span></td></tr>
+  <tr><td>Architecture Decision Records（M. Nygard）<br><a href="https://adr.github.io/">adr.github.io</a></td><td class="y">2011</td>
+    <td>决策只增不改：改变主意就新增一条，把旧记录标 superseded，不改写当初理由——保留了「为什么当时那样想」的证据。</td><td><span class="tag no">未联网核</span></td></tr>
+  <tr><td>W3C PROV-O（溯源本体，Recommendation）<br><a href="https://www.w3.org/TR/prov-o/">w3.org/TR/prov-o</a></td><td class="y">2013</td>
+    <td>用 Entity / Activity / Agent 三元结构表达「谁在何时、基于哪一版产出」，是版本与溯源的机器可读底座。</td><td><span class="tag no">未联网核</span></td></tr>
+  <tr><td>Hansen, Nohria &amp; Tierney，《What's Your Strategy for Managing Knowledge?》HBR<br><a href="https://hbsp.harvard.edu/product/99206-PDF-ENG">hbsp.harvard.edu</a></td><td class="y">1999</td>
+    <td>知识战略只有两条路：编码化（人—文档）与人际化（人—人）；选错、或试图同时押注，会快速摧毁价值。</td><td><span class="tag ok">摘要级</span></td></tr>
+  <tr><td>Harris，《Knowledge Management: The Role of the CKO》，AMCIS<br><a href="https://aisel.aisnet.org/context/amcis1999/article/1518/viewcontent/161.pdf">aisel.aisnet.org</a></td><td class="y">1999</td>
+    <td>CKO 的职责是战略、优先级与资金、基础设施与知识 owner 参与政策，不是逐条内容审核。</td><td><span class="tag ok">摘要级</span></td></tr>
+  <tr><td>Gartner 对 CKO 的定义（经 2024 论文转引）<br><a href="https://www.tandfonline.com/doi/pdf/10.1080/14778238.2024.2431114">tandfonline.com</a></td><td class="y">2023/2024</td>
+    <td>CKO「成为知识创造、共享与应用的最终焦点」——这一定义本身埋着单点瓶颈风险，取决于「焦点」被实现为编排者还是唯一入口。</td><td><span class="tag mid">转引</span></td></tr>
+  </tbody>
+</table>
+
+<h3>C. 多 Agent / LLM Agent 的共享记忆、知识注入与知识污染</h3>
+<table>
+  <thead><tr><th style="width:23%">来源</th><th style="width:6%">年份</th><th>关键结论</th><th style="width:9%">核验</th></tr></thead>
+  <tbody>
+  <tr><td>Lewis et al.，《Retrieval-Augmented Generation》<br><a href="https://arxiv.org/abs/2005.11401">arXiv:2005.11401</a></td><td class="y">2020</td>
+    <td>把知识放在模型参数之外、按查询检索注入，是「检索式知识包」的最小可行形态：知识可更新，且能指明来源。</td><td><span class="tag no">未联网核</span></td></tr>
+  <tr><td>Park et al.，《Generative Agents》<br><a href="https://arxiv.org/abs/2304.03442">arXiv:2304.03442</a></td><td class="y">2023</td>
+    <td>记忆流 + 三因子检索打分（新近性、重要性、相关性）+ 反思摘要，替代「把所有历史塞进上下文」。</td><td><span class="tag ok">摘要级</span></td></tr>
+  <tr><td>Packer et al.，《MemGPT》<br><a href="https://arxiv.org/abs/2310.08560">arXiv:2310.08560</a></td><td class="y">2023</td>
+    <td>分层记忆 + 主上下文与外部存储间的「分页」：热数据留在上下文，冷数据按需换入。</td><td><span class="tag no">未联网核</span></td></tr>
+  <tr><td>Liu et al.，《Lost in the Middle》<br><a href="https://arxiv.org/abs/2307.03172">arXiv:2307.03172</a></td><td class="y">2023</td>
+    <td>长上下文中段信息的利用率显著低于首尾；检索更多条不等于答得更准，噪声会拉低生成质量。</td><td><span class="tag ok">摘要级</span></td></tr>
+  <tr><td>Chroma Research，《Context Rot》<br><a href="https://research.trychroma.com/context-rot">research.trychroma.com</a></td><td class="y">2025</td>
+    <td>实测 18 个前沿模型（含 GPT-4.1、Claude 4、Gemini 2.5、Qwen3）：输入越长性能越不稳定，连复制类简单任务也退化。</td><td><span class="tag ok">摘要级</span></td></tr>
+  <tr><td>Anthropic，《Effective context engineering for AI agents》<br><a href="https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents">anthropic.com</a></td><td class="y">2025</td>
+    <td>目标是「最小但信息充分」的上下文；用文件路径、查询等轻标识做 just-in-time 检索；子 Agent 可消耗数万 token 探索，但只回传 1–2k token 摘要。</td><td><span class="tag ok">摘要级</span></td></tr>
+  <tr><td>Cognition，《Multi-Agents: What's Actually Working》<br><a href="https://cognition.com/blog/multi-agents-working">cognition.com</a></td><td class="y">2025</td>
+    <td>子 Agent 缺少共享上下文会出现「各自局部合理、合起来冲突」；要么共享完整轨迹，要么单线程携带上下文；代码评审场景反而适合「互不共享上下文」。</td><td><span class="tag ok">摘要级</span></td></tr>
+  <tr><td>AGENTS.md 开放约定<br><a href="https://agents.md/">agents.md</a></td><td class="y">2025</td>
+    <td>仓库内的 Agent 指令文件已成跨工具事实约定：纯 Markdown、无 schema、嵌套就近生效——说明「知识注入」已有标准载体，不必自造格式。</td><td><span class="tag mid">转引</span></td></tr>
+  <tr><td>Cemri et al.，《Why Do Multi-Agent LLM Systems Fail?》（MAST）<br><a href="https://arxiv.org/abs/2503.13657">arXiv:2503.13657</a></td><td class="y">2025</td>
+    <td>7 个框架、200+ 任务、14 种失败模式、3 大类（规格、协作错位、验证）；结论是系统设计比模型能力更决定成败，改流程/prompt 最多提升 15.6%。</td><td><span class="tag ok">摘要级</span></td></tr>
+  <tr><td>Zou et al.，《PoisonedRAG》，USENIX Security<br><a href="https://www.usenix.org/system/files/usenixsecurity25-zou-poisonedrag.pdf">usenix.org</a></td><td class="y">2025</td>
+    <td>在百万级知识库中，每个目标问题只需注入 5 条恶意文本，即可把答案导向攻击者目标，ASR 达 91%–99%——知识写入面就是攻击面。</td><td><span class="tag ok">摘要级</span></td></tr>
+  <tr><td>OWASP Top 10 for LLM Applications<br><a href="https://owasp.org/www-project-top-10-for-large-language-model-applications/">owasp.org</a></td><td class="y">2025</td>
+    <td>LLM01 提示注入、LLM04 数据与模型投毒被列为固有风险：任何「把外部文本当知识」的通道都需要来源与写入控制。</td><td><span class="tag ok">摘要级</span></td></tr>
+  </tbody>
+</table>
+
+<h3>D. 角色指导、mentorship 与流程改进的边界</h3>
+<table>
+  <thead><tr><th style="width:23%">来源</th><th style="width:6%">年份</th><th>关键结论</th><th style="width:9%">核验</th></tr></thead>
+  <tbody>
+  <tr><td>Team Topologies（Skelton &amp; Pais）／Martin Fowler 摘要<br><a href="https://martinfowler.com/bliki/TeamTopologies.html">martinfowler.com</a></td><td class="y">2019</td>
+    <td>enabling team 采用 facilitating 模式：<b>不是来写标准并确保合规</b>，而是教育、教练，让被帮助团队自治；做得好，对方几周后就不再需要它。</td><td><span class="tag ok">摘要级</span></td></tr>
+  <tr><td>Collins, Brown &amp; Newman，《Cognitive Apprenticeship》<br><span class="small">经典论文，未联网核</span></td><td class="y">1989</td>
+    <td>指导方法学：示范→辅导→脚手架→<b>淡出（fading）</b>；退出机制是方法的一部分，不是结束时的临时决定。</td><td><span class="tag no">未联网核</span></td></tr>
+  <tr><td>Forsgren, Humble &amp; Kim，《Accelerate》<br><a href="https://itrevolution.com/product/accelerate/">itrevolution.com</a></td><td class="y">2018</td>
+    <td>有效指标是系统级、团队与自己的过去比；一旦用于个人或团队排名，就会诱发局部优化并破坏协作。</td><td><span class="tag mid">转引</span></td></tr>
+  <tr><td>B. Finster，《How to Misuse &amp; Abuse DORA Metrics》<br><a href="https://bryanfinster.com/publications/How%20to%20Misuse%20&amp;%20Abuse%20DORA%20Metrics%20-%20DOEJ%20Spring%202022.pdf">PDF</a></td><td class="y">2022</td>
+    <td>把指标当目标就会被刷：部署频率、velocity 都能被「优化」到失去意义；必须配质量护栏、团队自比，并明确「指标是团队自省工具，不是成绩单」。</td><td><span class="tag ok">摘要级</span></td></tr>
+  </tbody>
+</table>
+
+<h2>三、失败模式：前兆、早期信号与结构性对策</h2>
+<table>
+  <thead><tr><th style="width:16%">失败模式</th><th style="width:30%">怎么长出来的</th><th style="width:27%">早期信号（可观测）</th><th>结构性对策</th></tr></thead>
+  <tbody>
+  <tr><td><b>CKO 变瓶颈</b></td><td>「最终焦点」被实现为唯一写入/审批入口；质量责任被集中到一个人或一个角色。</td><td>排队时长上升；卡点长期集中在同一角色；任务「等人」而非「等料」。</td><td>写入权按知识域拆分（契约→Architect，需求基线→Rain，测试证据→Integrator）；审批改为事后抽查 + 可撤回。</td></tr>
+  <tr><td><b>知识警察</b></td><td>把「规范」做成门禁，用合规话术拦截交付；规则条数持续增长。</td><td>被拦任务数 &gt; 0；规则数量增长但返工率不降；成员开始绕过知识库直接问人。</td><td>只对「可机械判定」的项设门禁（死链、字段缺失、ID 重复）；其余降为建议；门禁规则自身要有 owner 与复审期。</td></tr>
+  <tr><td><b>文档腐烂</b></td><td>无 owner、无有效期、写完就冻结；读者无法判断「现在还对不对」。</td><td>stale 比例上升；同一事实出现两种说法；新人问的问题答案早已写在文档里但没人敢用。</td><td>owner + 有效期 + 到期自动降级为「历史/待复核」；引用时强制带版本与取证日期。</td></tr>
+  <tr><td><b>冗余与重复注入</b></td><td>多事实源并存；把整篇文档灌进上下文以求保险。</td><td>同一 ID 在一次任务里被注入多次；同一结论在 ≥2 处维护；上下文长度与返工率同向上升。</td><td>一个事实只有一个家，别处只放 ID 链接；一次任务只给一个检索包（结论 + 适用范围 + 反例 + 有效期 + 链接）。</td></tr>
+  <tr><td><b>指标 gaming</b></td><td>用可计数的量（文档数、卡片数、字数、提交数）考核知识工作。</td><td>指标只升不降而无对应结果改善；出现大量「为指标而生」的低价值条目。</td><td>度量改为结果侧（引用命中率、stale 比例、重复率、行动项闭环率、返工率）；每季度做一次「这个指标被优化了吗」复核。</td></tr>
+  </tbody>
+</table>
+
+<h2>四、对本团队 6 个 Agent 的 5 条建议</h2>
+<p class="small">与仓库现有 <code>docs/knowledge/知识管理方案与讨论纪要.md</code>、<code>docs/文档管理制度.md</code> 对齐：以下为增补，不推翻已定方案；每条附「失效条件」，条件成立时应当放弃该条而不是硬推。</p>
+
+<div class="cards">
+
+  <div class="card wide">
+    <h4><span class="n">S1</span>知识卡补两个字段：owner 与 consumer，并加去重键</h4>
+    <dl>
+      <dt>做什么</dt><dd>现有六字段（问题/结论/证据/适用范围/有效期/状态）之外，<b>owner 必填且写 Agent 角色</b>（契约→Architect，需求与画像→Rain，测试证据→Integrator，设计系统→Front；Coder 不写跨项目卡），<b>consumer 必填</b>（谁读、读来做什么）。去重键＝主题+对象+结论类型，冲突只能合并或标 superseded。</dd>
+      <dt>依据</dt><dd>Backstage 的 owner 必填且指向团队；Google ch.10 的「无主文档必然腐烂」；PEP 的永久编号 + 状态机。</dd>
+      <dt>度量</dt><dd>孤儿卡（无 consumer）比例 = 0；重复条目率 &lt; 5%；30 天内被引用过的卡占比。</dd>
+      <dt>失效</dt><dd>卡片 &lt; 40 张且无跨项目复用需求时，字段维护成本大于收益，退回四字段（证据/owner/有效期/状态）。</dd>
+    </dl>
+  </div>
+
+  <div class="card">
+    <h4><span class="n">S2</span>注入预算：一次任务只给一个「检索包」</h4>
+    <dl>
+      <dt>做什么</dt><dd>派单时只注入 ≤1 个检索包（目标 ≤2000 token）：ID + 一句话结论 + 适用范围与反例 + 有效期 + 正文链接。正文按需读，不预加载；禁止把整篇调研/契约/复盘贴进 prompt。</dd>
+      <dt>依据</dt><dd>Context Rot（18 模型）；Lost in the Middle；Anthropic 2025 的最小上下文与 1–2k token 子 Agent 摘要；MAST 的「忽略同伴输入」。</dd>
+      <dt>度量</dt><dd>单任务注入 token 中位数；同 ID 重复注入次数（目标 0）；因「上下文过长漏掉约束」导致的返工次数。</dd>
+      <dt>失效</dt><dd>任务本身就是「通读并综合全文」（如本报告）时，允许一次性大包，但必须显式写明预算与截断点。</dd>
+    </dl>
+  </div>
+
+  <div class="card">
+    <h4><span class="n">S3</span>复盘只在「重复 / 超时」时触发，产出受硬上限约束</h4>
+    <dl>
+      <dt>做什么</dt><dd>同类问题第二次出现，或单次排查 &gt; 2 小时，才做一次 blameless 复盘；行动项 ≤ 6 条，每条有 owner、期限、验收证据，并标注「改系统 / 改流程」，其中至少 2 条必须改系统；全部进看板并打 incident 标签，超期升级。</dd>
+      <dt>依据</dt><dd>SRE ch.15 与 ;login: 2017 的行动项分级；PagerDuty 的 owner + 期限 + 工单化；Google ch.2 的「必须写清将改变什么」。</dd>
+      <dt>度量</dt><dd>行动项 30 天闭环率（目标 ≥ 80%）；同类问题复发率；平均行动项数（&gt; 6 视为失控）。</dd>
+      <dt>失效</dt><dd>若复盘变成「每次都要写」，会退化为文档生产——用触发条件挡住，并允许一次复盘只产出一条结论。</dd>
+    </dl>
+  </div>
+
+  <div class="card wide">
+    <h4><span class="n">S4</span>设「知识编辑」，不设「知识审批」</h4>
+    <dl>
+      <dt>做什么</dt><dd>团队助理承担编辑职责（ID、字段、死链、TTL、重复检查），不做内容裁决；内容对错归各知识域 owner；任何 Agent 不得因「等知识审核」而停单。出现同一事实两个相反结论且都被引用时，才启动一次性仲裁，结论落 ADR，而不是建立常设审批。</dd>
+      <dt>依据</dt><dd>Team Topologies 的 facilitating 模式（明确「不是来确保合规」）；Harris 1999 的 CKO 职责（战略与制度，不是内容审批）；Google ch.10 的 owner 制。</dd>
+      <dt>度量</dt><dd>知识类等待时长（目标：无审批环节，编辑 &lt; 1 个工作日）；被知识闸门拦下的任务数（目标 0）。</dd>
+      <dt>失效</dt><dd>若出现「错误知识被当作验收依据并造成对外返工」≥ 2 次，才考虑给该知识域加事前复核，且要写明退出条件。</dd>
+    </dl>
+  </div>
+
+  <div class="card wide">
+    <h4><span class="n">S5</span>度量「知识健康度」，并预设反 gaming 复核</h4>
+    <dl>
+      <dt>做什么</dt><dd>只跟五个数：引用命中率、stale 比例、重复条目率、行动项闭环率、返工率。明确禁止把文档数/卡片数/字数/提交数作为任何 Agent 的绩效项。每季度做一次「这个指标被优化了吗」复核：连续两季只升不降且无对应结果改善 → 判定为 gaming 信号，换指标。</dd>
+      <dt>依据</dt><dd>Goodhart/Strathern 的「度量成为目标即失效」；Finster 2022 的 DORA 误用；Accelerate 的系统级、自比原则。</dd>
+      <dt>度量</dt><dd>上述五个数 + 每季度复核结论（是否触发换指标）。</dd>
+      <dt>失效</dt><dd>若采集成本超过每周 10 分钟，只保留 stale 比例与行动项闭环率两项，其余靠抽样。</dd>
+    </dl>
+  </div>
+
+</div>
+
+<h2>五、指导与流程改进的边界（四条判定问题）</h2>
+<ol>
+  <li><b>谁承担交付结果？</b>指导者不接管交付。一旦接管（替你写完、替你拍板），性质从他助变成代做，验收责任随之转移。</li>
+  <li><b>有没有退出条件？</b>指导必须写「几周后对方应能独立做什么」；没有淡出设计的指导，会稳定演化为常设流程。</li>
+  <li><b>改的是能力还是规则？</b>改能力＝mentorship（示范、陪跑、复盘提问）；改规则/门禁＝process improvement，必须走 ADR 并写明适用范围与复审期。</li>
+  <li><b>冲突时谁裁决？</b>能力问题归该域 owner（Agent 角色）当场判断；规则问题归 ADR。两者混用就会出现「用规范解决能力问题」，即知识警察的起点。</li>
+</ol>
+<div class="box warn">
+  <b>两个失败信号。</b>mentorship 失败＝被指导方的任务仍依赖指导者本人；流程改进失败＝规则条数增长而返工率不降。任一信号出现，先减规则，不加规则。
+</div>
+
+<h2>六、方法与置信度</h2>
+<ul>
+  <li><b>检索方式：</b>本次可用内置联网搜索；直接抓取部分站点被拦（<code>sre.google</code> 返回空内容、Etsy 域连接被关闭），因此多数条目为<b>搜索索引返回的原文摘要／PDF 正文片段</b>，未逐页通读。已在表中逐条标注核验级别。</li>
+  <li><b>未核验：</b>Cognitive Apprenticeship 原文、ADR 原始博文、PROV-O 规范正文、Team Topologies 原书（改用 Fowler 摘要与 Atlassian 转述）、Backstage 官方英文页（改用中文镜像摘要）。</li>
+  <li><b>主动排除：</b>「XX% 的知识管理项目失败」这类流传数字，无法回溯到一手统计，不予引用。</li>
+  <li><b>年份口径：</b>论文取首次公开年（arXiv 优先），标准取发布年，产品文档标「持续更新」。</li>
+  <li><b>确定性：</b>第一、二节结论为原文直述或直译（已验证/摘要级）；「CKO 定义即埋瓶颈」「五种失败模式的前兆」为跨来源综合（推断），已在正文用「推断」或表格语境标明。</li>
+  <li><b>成本：</b>本次未调用 Tavily，未消耗插件配额。</li>
+</ul>
+
+<div class="foot">
+  交付物：本页（HTML，可打印 A4）与同名 Markdown 版。文件位于 <code>docs/research/cko-research.html</code> 与 <code>docs/research/cko-research.md</code>；保持未跟踪，未 add、未 commit。
+</div>
+
+</div>
+</body>
+</html>
