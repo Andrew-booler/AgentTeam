@@ -599,7 +599,7 @@ public sealed class CreateFileTool : FileToolBase
 
     public override ToolRisk Risk => ToolRisk.Write;
 
-    public override bool RequiresApproval => false;
+    public override bool RequiresApproval => true;
 
     public override string ParametersSchema =>
         """
