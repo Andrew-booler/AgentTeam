@@ -163,7 +163,7 @@ public sealed class MainWindowViewModel : ObservableObject
     private SessionRow? _selectedSession;
     private ProviderRow? _selectedProvider;
     private ProviderRow? _selectedSettingProvider;
-    private bool _suppressProviderSync;
+    private bool _syncingProviders;
     private bool _isSettingsOpen;
     private bool _isNewProvider;
     private string _editProviderId = string.Empty;
@@ -251,7 +251,7 @@ public sealed class MainWindowViewModel : ObservableObject
             return Task.CompletedTask;
         });
 
-        ReloadProviders();
+        SyncProviders();
     }
 
     public ObservableCollection<SessionRow> Sessions { get; } = [];
@@ -303,6 +303,12 @@ public sealed class MainWindowViewModel : ObservableObject
         get => _selectedProvider;
         set
         {
+            // 集合同步期间控件会把清空后的 null 回写；此时不采纳，否则选中项会被抹掉（D7）。
+            if (_syncingProviders)
+            {
+                return;
+            }
+
             if (!SetField(ref _selectedProvider, value))
             {
                 return;
@@ -311,7 +317,7 @@ public sealed class MainWindowViewModel : ObservableObject
             RaisePropertyChanged(nameof(ProviderSummaryText));
             RaisePropertyChanged(nameof(ShowProviderCapabilityWarning));
 
-            if (_suppressProviderSync || value is null || _providers is null)
+            if (value is null || _providers is null)
             {
                 return;
             }
@@ -325,13 +331,13 @@ public sealed class MainWindowViewModel : ObservableObject
             {
                 if (_providers.SetActive(value.Id))
                 {
-                    ReloadProviders(value.Id);
+                    ApplyActiveProvider(value.Id);
                 }
             }
             catch (Exception)
             {
                 ErrorText = "切换档位失败，请检查设置文件是否可写。";
-                ReloadProviders();
+                SyncProviders();
             }
         }
     }
@@ -626,8 +632,12 @@ public sealed class MainWindowViewModel : ObservableObject
         });
     }
 
-    /// <summary>按目录内容重建档位行；<paramref name="activeId"/> 为空时以目录的当前档位为准。</summary>
-    private void ReloadProviders(string? activeId = null)
+    /// <summary>
+    /// 把目录内容同步到档位行：按 Id 增删差异、已有行原地更新。
+    /// 不整体 Clear 重建，避免 ComboBox 双向 SelectedItem 在集合清空时被写成 null（D7）。
+    /// <paramref name="activeId"/> 为空时以目录的当前档位为准。
+    /// </summary>
+    private void SyncProviders(string? activeId = null)
     {
         if (_providers is null)
         {
@@ -635,28 +645,90 @@ public sealed class MainWindowViewModel : ObservableObject
         }
 
         var active = activeId ?? _providers.ActiveProviderId;
-        var rows = _providers.Profiles
+        var profiles = _providers.Profiles
             .OrderBy(profile => profile.Id, StringComparer.Ordinal)
-            .Select(profile => new ProviderRow(profile, string.Equals(profile.Id, active, StringComparison.Ordinal)))
             .ToList();
 
-        ApplyItems(Providers, rows);
-
-        _suppressProviderSync = true;
-        try
+        OnUi(() =>
         {
-            _selectedProvider = rows.FirstOrDefault(row => row.Id == active);
-            _selectedSettingProvider = rows.FirstOrDefault(row => row.Id == _selectedSettingProvider?.Id);
-        }
-        finally
-        {
-            _suppressProviderSync = false;
-        }
+            _syncingProviders = true;
+            try
+            {
+                for (var index = Providers.Count - 1; index >= 0; index--)
+                {
+                    var row = Providers[index];
+                    if (!profiles.Any(profile => string.Equals(profile.Id, row.Id, StringComparison.Ordinal)))
+                    {
+                        Providers.RemoveAt(index);
+                    }
+                }
 
-        RaisePropertyChanged(nameof(SelectedProvider));
-        RaisePropertyChanged(nameof(SelectedSettingProvider));
-        RaisePropertyChanged(nameof(ProviderSummaryText));
-        RaisePropertyChanged(nameof(ShowProviderCapabilityWarning));
+                for (var index = 0; index < profiles.Count; index++)
+                {
+                    var profile = profiles[index];
+                    var existing = Providers.FirstOrDefault(
+                        row => string.Equals(row.Id, profile.Id, StringComparison.Ordinal));
+
+                    if (existing is null)
+                    {
+                        Providers.Insert(Math.Min(index, Providers.Count), new ProviderRow(profile, false, _ui));
+                    }
+                    else
+                    {
+                        existing.Update(profile);
+                    }
+                }
+
+                foreach (var row in Providers)
+                {
+                    row.IsActive = string.Equals(row.Id, active, StringComparison.Ordinal);
+                }
+
+                _selectedProvider = Providers.FirstOrDefault(
+                    row => string.Equals(row.Id, active, StringComparison.Ordinal));
+                _selectedSettingProvider = Providers.FirstOrDefault(
+                    row => string.Equals(row.Id, _selectedSettingProvider?.Id, StringComparison.Ordinal));
+            }
+            finally
+            {
+                _syncingProviders = false;
+            }
+
+            RaisePropertyChanged(nameof(SelectedProvider));
+            RaisePropertyChanged(nameof(SelectedSettingProvider));
+            RaisePropertyChanged(nameof(ProviderSummaryText));
+            RaisePropertyChanged(nameof(ShowProviderCapabilityWarning));
+        });
+    }
+
+    /// <summary>
+    /// 只切换当前档位：更新各行的“当前”标记与选中项，不重建集合。
+    /// 这样 ComboBox 的 SelectedItem 始终指向集合里的同一个对象，不会出现空白显示。
+    /// </summary>
+    private void ApplyActiveProvider(string providerId)
+    {
+        OnUi(() =>
+        {
+            _syncingProviders = true;
+            try
+            {
+                foreach (var row in Providers)
+                {
+                    row.IsActive = string.Equals(row.Id, providerId, StringComparison.Ordinal);
+                }
+
+                _selectedProvider = Providers.FirstOrDefault(
+                    row => string.Equals(row.Id, providerId, StringComparison.Ordinal));
+            }
+            finally
+            {
+                _syncingProviders = false;
+            }
+
+            RaisePropertyChanged(nameof(SelectedProvider));
+            RaisePropertyChanged(nameof(ProviderSummaryText));
+            RaisePropertyChanged(nameof(ShowProviderCapabilityWarning));
+        });
     }
 
     public void OpenSettings()
@@ -782,7 +854,7 @@ public sealed class MainWindowViewModel : ObservableObject
         }
 
         // 保存只更新目录，不改变当前档位；当前档位只由顶部下拉或“设为当前”决定。
-        ReloadProviders();
+        SyncProviders();
         var saved = Providers.FirstOrDefault(row => row.Id == id);
         if (saved is not null)
         {
@@ -836,7 +908,7 @@ public sealed class MainWindowViewModel : ObservableObject
 
         var activeId = _providers.ActiveProviderId;
         _selectedSettingProvider = null;
-        ReloadProviders();
+        SyncProviders();
 
         var next = Providers.FirstOrDefault(row => row.Id == activeId) ?? Providers.FirstOrDefault();
         if (next is not null)
@@ -878,12 +950,11 @@ public sealed class MainWindowViewModel : ObservableObject
             return false;
         }
 
-        ReloadProviders(providerId);
+        ApplyActiveProvider(providerId);
         var row = Providers.FirstOrDefault(item => item.Id == providerId);
-        if (row is not null)
+        if (row is not null && !ReferenceEquals(_selectedSettingProvider, row))
         {
-            _selectedSettingProvider = row;
-            RaisePropertyChanged(nameof(SelectedSettingProvider));
+            SelectedSettingProvider = row;
         }
 
         SettingsErrorText = string.Empty;

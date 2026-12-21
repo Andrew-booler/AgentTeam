@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Specialized;
 using System.Net;
 using System.Text;
 using AgentTeam.Core;
@@ -252,6 +253,60 @@ public sealed class ProviderSwitchTests : IDisposable
         Assert.Contains(nameof(MainWindowViewModel.SelectedProvider), notifications);
         Assert.Contains(nameof(MainWindowViewModel.ProviderSummaryText), notifications);
         Assert.Equal("alt", viewModel.SelectedProvider?.Id);
+    }
+
+    /// <summary>
+    /// D7 回归：顶部下拉直接切换档位后，档位行不能被整体重建，
+    /// 选中项必须仍指向新档位且非空（否则 ComboBox 显示空白）。
+    /// </summary>
+    [Fact]
+    public void Selecting_provider_in_dropdown_keeps_same_row_instance_and_selection()
+    {
+        var catalog = CreateCatalog(
+            Profile("main", "https://main.test/v1", "model-main", "cred-main"),
+            Profile("chat-only", "https://chat.test/v1", "model-chat", "cred-chat", toolCalling: false));
+        var viewModel = CreateViewModel(new UnusedRunner(), catalog);
+
+        var chatOnly = viewModel.Providers.Single(row => row.Id == "chat-only");
+        var changes = new List<NotifyCollectionChangedAction>();
+        viewModel.Providers.CollectionChanged += (_, args) => changes.Add(args.Action);
+
+        viewModel.SelectedProvider = chatOnly;
+
+        Assert.NotNull(viewModel.SelectedProvider);
+        Assert.Same(chatOnly, viewModel.SelectedProvider);
+        Assert.Same(chatOnly, viewModel.Providers.Single(row => row.Id == "chat-only"));
+        Assert.Empty(changes);
+        Assert.True(chatOnly.IsActive);
+        Assert.False(viewModel.Providers.Single(row => row.Id == "main").IsActive);
+        Assert.Equal("chat-only", catalog.ActiveProviderId);
+        Assert.True(viewModel.ShowProviderCapabilityWarning);
+        Assert.Contains("chat-only", viewModel.ProviderSummaryText);
+    }
+
+    /// <summary>保存编辑内容时行实例原位更新，当前选中项不丢失、不指向旧快照。</summary>
+    [Fact]
+    public void Saving_provider_keeps_current_selection_after_in_place_update()
+    {
+        var catalog = CreateCatalog(
+            Profile("main", "https://main.test/v1", "model-main", "cred-main"),
+            Profile("alt", "https://alt.test/v1", "model-alt", "cred-alt"));
+        var viewModel = CreateViewModel(new UnusedRunner(), catalog);
+
+        var main = viewModel.SelectedProvider;
+        Assert.NotNull(main);
+
+        var changes = new List<NotifyCollectionChangedAction>();
+        viewModel.Providers.CollectionChanged += (_, args) => changes.Add(args.Action);
+
+        viewModel.OpenSettings();
+        viewModel.SelectedSettingProvider = main;
+        viewModel.EditModel = "model-main-2";
+
+        Assert.True(viewModel.SaveProvider());
+        Assert.Same(main, viewModel.SelectedProvider);
+        Assert.Equal("model-main-2", viewModel.SelectedProvider!.Model);
+        Assert.Empty(changes);
     }
 
     private async Task<Session> CreateSessionAsync()

@@ -31,19 +31,70 @@ public interface IProviderSettingsGateway
 
 /// <summary>
 /// 档位列表行：界面展示名称、模型、端点与工具调用能力。
-/// 行是快照，切换当前档位后由视图模型整体重建。
+/// 行实例在集合同步时原地更新，不整体重建：ComboBox 的 SelectedItem 是对象引用，
+/// 重建会让选中项在集合清空瞬间被写成 null，出现“下拉空白”（D7）。
 /// </summary>
-public sealed record ProviderRow(ProviderProfile Profile, bool IsActive)
+public sealed class ProviderRow : ObservableObject
 {
-    public string Id => Profile.Id;
+    private readonly IUiDispatcher _ui;
+    private ProviderProfile _profile;
+    private bool _isActive;
 
-    public string Model => Profile.Model;
+    public ProviderRow(ProviderProfile profile, bool isActive, IUiDispatcher? ui = null)
+    {
+        _profile = profile;
+        _isActive = isActive;
+        _ui = ui ?? InlineUiDispatcher.Instance;
+    }
 
-    public string Endpoint => Profile.BaseUrl;
+    public ProviderProfile Profile => _profile;
 
-    public string CredentialRef => Profile.CredentialRef;
+    public string Id => _profile.Id;
 
-    public bool IsToolCalling => Profile.Capabilities.ToolCalling;
+    public string Model => _profile.Model;
+
+    public string Endpoint => _profile.BaseUrl;
+
+    public string CredentialRef => _profile.CredentialRef;
+
+    public bool IsToolCalling => _profile.Capabilities.ToolCalling;
 
     public string CapabilityText => IsToolCalling ? "支持工具调用" : "仅聊天（不支持工具调用）";
+
+    /// <summary>是否为当前档位；切换档位时只更新这个标记，不替换行实例。</summary>
+    public bool IsActive
+    {
+        get => _isActive;
+        set => SetField(ref _isActive, value);
+    }
+
+    /// <summary>保存编辑后的档位内容；保持同一实例，避免选中项引用失效。</summary>
+    internal void Update(ProviderProfile profile)
+    {
+        if (Equals(_profile, profile))
+        {
+            return;
+        }
+
+        _profile = profile;
+        RaisePropertyChanged(nameof(Profile));
+        RaisePropertyChanged(nameof(Id));
+        RaisePropertyChanged(nameof(Model));
+        RaisePropertyChanged(nameof(Endpoint));
+        RaisePropertyChanged(nameof(CredentialRef));
+        RaisePropertyChanged(nameof(IsToolCalling));
+        RaisePropertyChanged(nameof(CapabilityText));
+    }
+
+    /// <summary>行内属性通知同样回 UI 线程，避免后台同步时跨线程改绑定。</summary>
+    protected override void RaisePropertyChanged(string? propertyName = null)
+    {
+        if (_ui.IsOnUiThread)
+        {
+            base.RaisePropertyChanged(propertyName);
+            return;
+        }
+
+        _ui.Post(() => base.RaisePropertyChanged(propertyName));
+    }
 }
