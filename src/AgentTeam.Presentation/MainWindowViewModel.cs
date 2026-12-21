@@ -150,6 +150,9 @@ public sealed record WithdrawFileRow(WithdrawFileResult Result)
 /// </summary>
 public sealed class MainWindowViewModel : ObservableObject
 {
+    /// <summary>网络类失败的固定错误码；只有它进入“可重试”状态，其他失败不提供重试入口。</summary>
+    private const string NetworkErrorCode = "model.network";
+
     private readonly IAgentStore _store;
     private readonly ISessionRunner _runner;
     private readonly ISessionCreator _sessions;
@@ -187,6 +190,9 @@ public sealed class MainWindowViewModel : ObservableObject
     private bool _isBusy;
     private string? _currentRunId;
     private CancellationTokenSource? _runCancellation;
+    private string _lastPromptText = string.Empty;
+    private bool _canRetry;
+    private string _retryHintText = string.Empty;
 
     public MainWindowViewModel(
         IAgentStore store,
@@ -211,6 +217,7 @@ public sealed class MainWindowViewModel : ObservableObject
         SendCommand = new AsyncCommand(SendAsync, () => !IsBusy && SelectedSession is not null);
         NewSessionCommand = new AsyncCommand(NewSessionAsync, () => !IsBusy);
         AbortCommand = new AsyncCommand(AbortAsync, () => IsBusy);
+        RetryCommand = new AsyncCommand(RetryAsync, () => CanRetry && !IsBusy);
         WithdrawCommand = new AsyncCommand(WithdrawAsync, () => CanWithdraw && !IsWithdrawing);
         ApproveCommand = new AsyncCommand<string>(ApproveAsync);
         DenyCommand = new AsyncCommand<string>(DenyAsync);
@@ -272,6 +279,8 @@ public sealed class MainWindowViewModel : ObservableObject
     public AsyncCommand NewSessionCommand { get; }
 
     public AsyncCommand AbortCommand { get; }
+
+    public AsyncCommand RetryCommand { get; }
 
     public AsyncCommand WithdrawCommand { get; }
 
@@ -485,6 +494,29 @@ public sealed class MainWindowViewModel : ObservableObject
 
     public bool HasError => ErrorText.Length > 0;
 
+    /// <summary>
+    /// 最近一次运行因网络类错误（<c>model.network</c>）失败时为真：界面据此显示“可重试”提示与重试入口。
+    /// 其他失败（凭据缺失、限流、协议错误等）保持为假，不提供重试入口。
+    /// </summary>
+    public bool CanRetry
+    {
+        get => _canRetry;
+        private set
+        {
+            if (SetField(ref _canRetry, value))
+            {
+                OnUi(RetryCommand.RaiseCanExecuteChanged);
+            }
+        }
+    }
+
+    /// <summary>可重试状态下的说明：告诉用户失败原因类别、原记录仍保留、重试会发起新的一次运行。</summary>
+    public string RetryHintText
+    {
+        get => _retryHintText;
+        private set => SetField(ref _retryHintText, value);
+    }
+
     /// <summary>状态栏的变更集摘要；没有变更集时为“变更集：无”。</summary>
     public string ChangeSetSummaryText
     {
@@ -571,6 +603,7 @@ public sealed class MainWindowViewModel : ObservableObject
                     SendCommand.RaiseCanExecuteChanged();
                     NewSessionCommand.RaiseCanExecuteChanged();
                     AbortCommand.RaiseCanExecuteChanged();
+                    RetryCommand.RaiseCanExecuteChanged();
                 });
             }
         }
@@ -1065,6 +1098,7 @@ public sealed class MainWindowViewModel : ObservableObject
         {
             OnUi(Messages.Clear);
             _currentRunId = null;
+            ClearRetryState();
             await RefreshChangeSetAsync(cancellationToken).ConfigureAwait(false);
             return;
         }
@@ -1077,6 +1111,23 @@ public sealed class MainWindowViewModel : ObservableObject
             _currentRunId = latest.Id;
             ApplyRun(latest);
             await ApplyRunDiagnosticAsync(latest, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            ClearRetryState();
+        }
+
+        // 重试要用“当前会话最近一次用户输入”：从轨迹里取最后一条用户消息，重启后也能重试。
+        var lastUserMessage = replays
+            .SelectMany(replay => replay.Items)
+            .LastOrDefault(item => item.Kind == ItemKind.UserMessage);
+        if (lastUserMessage is not null)
+        {
+            var text = ExtractText(lastUserMessage);
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                _lastPromptText = text;
+            }
         }
 
         var rows = new List<MessageRow>();
@@ -1208,9 +1259,47 @@ public sealed class MainWindowViewModel : ObservableObject
         ErrorText = string.Empty;
         WithdrawSummary = string.Empty;
         ConflictFilesText = string.Empty;
+        ClearRetryState();
+        _lastPromptText = prompt;
 
+        await ExecuteRunAsync(prompt, "运行中…").ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 重试上一次网络失败：以当前会话 + 最近一次用户输入发起一次全新的 Run。
+    /// 只响应用户点击，不自动触发；失败的原 Run 原样保留，重试成功或再次失败都不会改写它。
+    /// </summary>
+    public async Task RetryAsync()
+    {
+        if (IsBusy || !CanRetry || SelectedSession is null)
+        {
+            return;
+        }
+
+        var prompt = _lastPromptText.Length > 0 ? _lastPromptText : ResolveLastPromptFromMessages();
+        if (string.IsNullOrWhiteSpace(prompt))
+        {
+            ErrorText = "找不到上一次的输入内容，无法重试；请重新输入任务后发送。";
+            ClearRetryState();
+            return;
+        }
+
+        _lastPromptText = prompt;
+        ErrorText = string.Empty;
+        ClearRetryState();
+        await ExecuteRunAsync(prompt, "重试中…").ConfigureAwait(false);
+    }
+
+    /// <summary>重试兜底：从已展示的消息流里取最后一条用户输入。</summary>
+    private string ResolveLastPromptFromMessages()
+        => Messages.LastOrDefault(row => !row.IsTool && row.Header.StartsWith("UserMessage", StringComparison.Ordinal))?.Text
+            ?? string.Empty;
+
+    /// <summary>发起一次运行并刷新界面：发送与重试共用，只有入口状态文案不同。</summary>
+    private async Task ExecuteRunAsync(string prompt, string runningStatus)
+    {
         IsBusy = true;
-        StatusText = "运行中…";
+        StatusText = runningStatus;
 
         using var runCancellation = new CancellationTokenSource();
         _runCancellation = runCancellation;
@@ -1228,13 +1317,13 @@ public sealed class MainWindowViewModel : ObservableObject
             var run = parentRunId is not null && _runner is IContinuationRunner continuation
                 ? await continuation
                     .RunContinuationAsync(
-                        SelectedSession.Session.Id,
+                        SelectedSession!.Session.Id,
                         parentRunId,
                         prompt,
                         runCancellation.Token)
                     .ConfigureAwait(false)
                 : await _runner
-                    .RunAsync(SelectedSession.Session.Id, prompt, runCancellation.Token)
+                    .RunAsync(SelectedSession!.Session.Id, prompt, runCancellation.Token)
                     .ConfigureAwait(false);
             _currentRunId = run.Id;
             ApplyRun(run);
@@ -1476,11 +1565,13 @@ public sealed class MainWindowViewModel : ObservableObject
     /// <summary>
     /// 终态失败时把 RunFinished 载荷里的脱敏原因显示到错误栏；旧载荷没有诊断字段时保持原状。
     /// 桌面与 CLI 读的是同一份事件字段，不各自解析 stopReason。
+    /// 只有错误码为 <c>model.network</c> 时进入可重试状态，其余失败不显示重试入口。
     /// </summary>
     private async Task ApplyRunDiagnosticAsync(Run run, CancellationToken cancellationToken)
     {
         if (run.StopReason != StopReason.FatalError)
         {
+            ClearRetryState();
             return;
         }
 
@@ -1491,12 +1582,36 @@ public sealed class MainWindowViewModel : ObservableObject
 
         if (payload is null || !RunFinishedPayload.TryReadDiagnostic(payload, out var errorCode, out var message))
         {
+            ClearRetryState();
             return;
         }
 
         ErrorText = string.IsNullOrWhiteSpace(errorCode)
             ? message ?? string.Empty
             : $"{errorCode}：{message}";
+
+        if (string.Equals(errorCode, NetworkErrorCode, StringComparison.Ordinal))
+        {
+            EnterRetryState();
+        }
+        else
+        {
+            ClearRetryState();
+        }
+    }
+
+    /// <summary>进入可重试状态：显示提示，重试命令恢复可用（仍需用户点击，不自动触发）。</summary>
+    private void EnterRetryState()
+    {
+        RetryHintText = "网络连接中断，本次任务没有完成；已生成的步骤仍保留在记录中，检查网络后可重试。";
+        CanRetry = true;
+    }
+
+    /// <summary>退出可重试状态：隐藏提示与重试入口。</summary>
+    private void ClearRetryState()
+    {
+        RetryHintText = string.Empty;
+        CanRetry = false;
     }
 
     private static string FormatHeader(Item item)

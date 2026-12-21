@@ -165,7 +165,7 @@
 
     <!-- 底部输入区 -->
     <Border Grid.Row="2" Background="#1b1b1b" Padding="10">
-      <Grid ColumnDefinitions="*,Auto,Auto" RowDefinitions="Auto,Auto,Auto">
+      <Grid ColumnDefinitions="*,Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto">
         <TextBox Grid.Row="0"
                  Grid.Column="0"
                  Text="{Binding InputText, Mode=TwoWay}"
@@ -197,7 +197,33 @@
                    FontSize="11"
                    Margin="0,6,0,0"
                    TextWrapping="Wrap" />
-        <TextBlock Grid.Row="2"
+        <!-- 网络失败的可重试入口：只在 model.network 失败后出现，其他失败不显示 -->
+        <Border Grid.Row="2"
+                Grid.Column="0"
+                Grid.ColumnSpan="3"
+                IsVisible="{Binding CanRetry}"
+                Background="#2a241c"
+                BorderBrush="#4a3c26"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="10,8"
+                Margin="0,6,0,0">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Grid.Column="0"
+                       Text="{Binding RetryHintText}"
+                       Foreground="#d7ba7d"
+                       FontSize="11"
+                       VerticalAlignment="Center"
+                       TextWrapping="Wrap" />
+            <Button Grid.Column="1"
+                    Content="重试上次任务"
+                    Command="{Binding RetryCommand}"
+                    Margin="10,0,0,0"
+                    VerticalAlignment="Center"
+                    AutomationProperties.Name="重试上一次因网络失败的任务" />
+          </Grid>
+        </Border>
+        <TextBlock Grid.Row="3"
                    Grid.Column="0"
                    Grid.ColumnSpan="3"
                    Text="当前档位不支持工具调用：提交会被直接拒绝（不会发出模型请求）。请切换档位或在“设置”中启用工具调用。"
