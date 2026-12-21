@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgentTeam.Core;
 using AgentTeam.Tools;
 using Xunit;
@@ -165,6 +166,63 @@ public sealed class WriteThresholdSettingsTests : IDisposable
         var again = new TrustedSettingsStore(path);
         Assert.Equal(new WriteApprovalThresholds(3, 50, 1024), again.LoadWriteApproval().Thresholds);
         Assert.Equal(ReadAccessMode.DenyOutside, again.LoadReadPolicy().Mode);
+    }
+
+    [Fact]
+    public void SaveThenLoad_UpperBoundsOfEachField_RoundTripWithoutInvalidFields()
+    {
+        var path = Path.Combine(_root, "settings.json");
+        var thresholds = new WriteApprovalThresholds(
+            10,
+            WriteApprovalThresholds.MaxAllowedAutoWriteLines,
+            WriteApprovalThresholds.MaxAllowedAutoWriteBytes);
+
+        Assert.True(new TrustedSettingsStore(path).TrySaveWriteApproval(thresholds, out var error));
+        Assert.Null(error);
+
+        var loaded = new TrustedSettingsStore(path).LoadWriteApproval();
+
+        Assert.Equal(thresholds, loaded.Thresholds);
+        Assert.False(loaded.HasInvalidFields, "各维上限值保存后必须原样读回，不得回退默认");
+    }
+
+    [Theory]
+    [InlineData(1001)]
+    [InlineData(5000)]
+    [InlineData(100000)]
+    public void LineThresholdBetweenFileLimitAndLineLimit_LoadsBackWithoutFallback(int lines)
+    {
+        var path = WriteSettings(
+            JsonSerializer.Serialize(new
+            {
+                writeApproval = new
+                {
+                    maxAutoWriteFiles = 10,
+                    maxAutoWriteLines = lines,
+                    maxAutoWriteBytes = 2097152
+                }
+            }));
+
+        var loaded = new TrustedSettingsStore(path).LoadWriteApproval();
+
+        Assert.Equal(new WriteApprovalThresholds(10, lines, 2097152), loaded.Thresholds);
+        Assert.False(loaded.HasInvalidFields, $"行数 {lines} 在 0–100000 内，不得被判为非法");
+    }
+
+    [Fact]
+    public void Save_RejectsLineThresholdAboveUpperBound()
+    {
+        var path = WriteSettings(
+            """{"readAccess":{"mode":"denyOutside","allowlistDirectories":[]}}""");
+        var before = File.ReadAllText(path);
+
+        var saved = new TrustedSettingsStore(path).TrySaveWriteApproval(
+            new WriteApprovalThresholds(10, 100001, 2097152),
+            out var error);
+
+        Assert.False(saved);
+        Assert.Equal(WriteApprovalThresholds.LinesErrorMessage, error);
+        Assert.Equal(before, File.ReadAllText(path));
     }
 
     [Fact]

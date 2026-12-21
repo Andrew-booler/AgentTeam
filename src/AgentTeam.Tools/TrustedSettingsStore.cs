@@ -127,9 +127,24 @@ public sealed class TrustedSettingsStore : IWriteApprovalThresholdSource
 
             var values = section as JsonObject;
             var invalid = new List<string>();
-            var files = ReadInt(values, FilesField, WriteApprovalThresholds.DefaultMaxAutoWriteFiles, invalid);
-            var lines = ReadInt(values, LinesField, WriteApprovalThresholds.DefaultMaxAutoWriteLines, invalid);
-            var bytes = ReadLong(values, BytesField, WriteApprovalThresholds.DefaultMaxAutoWriteBytes, invalid);
+            var files = ReadInt(
+                values,
+                FilesField,
+                WriteApprovalThresholds.DefaultMaxAutoWriteFiles,
+                WriteApprovalThresholds.MaxAllowedAutoWriteFiles,
+                invalid);
+            var lines = ReadInt(
+                values,
+                LinesField,
+                WriteApprovalThresholds.DefaultMaxAutoWriteLines,
+                WriteApprovalThresholds.MaxAllowedAutoWriteLines,
+                invalid);
+            var bytes = ReadLong(
+                values,
+                BytesField,
+                WriteApprovalThresholds.DefaultMaxAutoWriteBytes,
+                WriteApprovalThresholds.MaxAllowedAutoWriteBytes,
+                invalid);
 
             return new WriteApprovalLoadResult(new WriteApprovalThresholds(files, lines, bytes), invalid);
         }
@@ -183,7 +198,8 @@ public sealed class TrustedSettingsStore : IWriteApprovalThresholdSource
             WriteApprovalThresholds.Default,
             [FilesField, LinesField, BytesField]);
 
-    private static int ReadInt(JsonObject? section, string field, int fallback, List<string> invalid)
+    /// <summary>按字段各自的范围上限校验，不能把文件数上限套用到行数等其他维度。</summary>
+    private static int ReadInt(JsonObject? section, string field, int fallback, int max, List<string> invalid)
     {
         if (section is null || !section.TryGetPropertyValue(field, out var node))
         {
@@ -192,7 +208,8 @@ public sealed class TrustedSettingsStore : IWriteApprovalThresholdSource
 
         if (node is JsonValue value
             && value.TryGetValue<int>(out var parsed)
-            && parsed is >= 0 and <= WriteApprovalThresholds.MaxAllowedAutoWriteFiles)
+            && parsed >= 0
+            && parsed <= max)
         {
             return parsed;
         }
@@ -201,7 +218,7 @@ public sealed class TrustedSettingsStore : IWriteApprovalThresholdSource
         return fallback;
     }
 
-    private static long ReadLong(JsonObject? section, string field, long fallback, List<string> invalid)
+    private static long ReadLong(JsonObject? section, string field, long fallback, long max, List<string> invalid)
     {
         if (section is null || !section.TryGetPropertyValue(field, out var node))
         {
@@ -210,7 +227,8 @@ public sealed class TrustedSettingsStore : IWriteApprovalThresholdSource
 
         if (node is JsonValue value
             && value.TryGetValue<long>(out var parsed)
-            && parsed is >= 0 and <= WriteApprovalThresholds.MaxAllowedAutoWriteBytes)
+            && parsed >= 0
+            && parsed <= max)
         {
             return parsed;
         }
