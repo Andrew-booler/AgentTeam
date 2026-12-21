@@ -60,6 +60,7 @@ public sealed class AgentLoop
     private readonly CostService _costs;
     private readonly ILogger<AgentLoop> _logger;
     private readonly IProviderRegistry? _providers;
+    private readonly IWriteApprovalThresholdSource? _writeThresholds;
 
     public AgentLoop(
         IModelClient model,
@@ -71,7 +72,8 @@ public sealed class AgentLoop
         TimeProvider? timeProvider = null,
         ReadBoundary? readBoundary = null,
         ILogger<AgentLoop>? logger = null,
-        IProviderRegistry? providers = null)
+        IProviderRegistry? providers = null,
+        IWriteApprovalThresholdSource? writeThresholdSource = null)
     {
         _model = model;
         _tools = tools;
@@ -82,6 +84,7 @@ public sealed class AgentLoop
         _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger ?? NullLogger<AgentLoop>.Instance;
         _providers = providers;
+        _writeThresholds = writeThresholdSource;
         _costs = new CostService(_store, _timeProvider);
         _compactor = new ContextCompactor(_model, _store, _options, _costs, _timeProvider);
         _readBoundary = readBoundary;
@@ -90,6 +93,15 @@ public sealed class AgentLoop
 
     public async Task<Run> RunAsync(LoopRequest request, CancellationToken cancellationToken = default)
     {
+        // 阈值只在 Run 入口取一次快照：运行中保存设置不改变本次判定，下一次 Run 才生效。
+        // 未注入来源的入口（测试 / Eval / CLI）用显式 LoopOptions，不读 settings.json。
+        var writeThresholds = _writeThresholds?.GetCurrent()
+            ?? new WriteApprovalThresholds(
+                _options.MaxAutoWriteFiles,
+                _options.MaxAutoWriteLines,
+                _options.MaxAutoWriteBytes);
+        var allowSessionExemption = !writeThresholds.RequiresApprovalForEveryWrite;
+
         var session = await _store.GetSessionAsync(request.SessionId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"会话不存在：{request.SessionId}");
 
@@ -142,9 +154,9 @@ public sealed class AgentLoop
                     maxDurationMinutes = _options.EffectiveMaxDuration.TotalMinutes,
                     maxWritesPerTurn = _options.MaxWritesPerTurn,
                     maxFileWriteBytes = _options.MaxFileWriteBytes,
-                    maxAutoWriteFiles = _options.MaxAutoWriteFiles,
-                    maxAutoWriteLines = _options.MaxAutoWriteLines,
-                    maxAutoWriteBytes = _options.MaxAutoWriteBytes
+                    maxAutoWriteFiles = writeThresholds.MaxAutoWriteFiles,
+                    maxAutoWriteLines = writeThresholds.MaxAutoWriteLines,
+                    maxAutoWriteBytes = writeThresholds.MaxAutoWriteBytes
                 }
             },
             startedAt,
@@ -384,6 +396,7 @@ public sealed class AgentLoop
                         context,
                         calls,
                         changeSetTotals,
+                        writeThresholds,
                         cancellationToken)
                     .ConfigureAwait(false);
 
@@ -473,7 +486,8 @@ public sealed class AgentLoop
                         {
                             estimate = ChangeSetService.Estimate(tool.Name, arguments, intent!.PathScope);
                             requiresApproval = tool.RequiresApproval
-                                && (batchTicket is not null || ExceedsAutoWriteThreshold(changeSetTotals, estimate));
+                                && (batchTicket is not null
+                                    || ExceedsAutoWriteThreshold(writeThresholds, changeSetTotals, estimate));
                         }
 
                         if (tool.Risk == ToolRisk.Write && writesThisTurn >= _options.MaxWritesPerTurn)
@@ -500,7 +514,13 @@ public sealed class AgentLoop
                         if (requiresApproval)
                         {
                             var ticket = batchTicket ?? await _approvals
-                                .RequestAsync(context, tool, arguments, call.ArgumentsJson, cancellationToken)
+                                .RequestAsync(
+                                    context,
+                                    tool,
+                                    arguments,
+                                    call.ArgumentsJson,
+                                    cancellationToken,
+                                    allowSessionExemption)
                                 .ConfigureAwait(false);
                             approvalId = ticket.Request?.ApprovalId;
 
@@ -783,12 +803,23 @@ public sealed class AgentLoop
         return string.IsNullOrEmpty(configured) ? "-" : configured;
     }
 
-    /// <summary>阈值判定：把本次写入叠加到当前运行累计上，任一维超过即退回事前审批。</summary>
-    private bool ExceedsAutoWriteThreshold(ChangeSetTotals totals, WriteEstimate estimate)
+    /// <summary>
+    /// 阈值判定：把本次写入叠加到当前运行累计上，任一维超过即退回事前审批。
+    /// 任一维为 0 时显式短路，本次 Run 内所有写入都要确认（含 0 行 / 0 字节的空内容写入）。
+    /// </summary>
+    private static bool ExceedsAutoWriteThreshold(
+        WriteApprovalThresholds thresholds,
+        ChangeSetTotals totals,
+        WriteEstimate estimate)
     {
-        return totals.Files + 1 > _options.MaxAutoWriteFiles
-            || totals.Lines + estimate.AddedLines + estimate.DeletedLines > _options.MaxAutoWriteLines
-            || totals.Bytes + estimate.AfterBytes > _options.MaxAutoWriteBytes;
+        if (thresholds.RequiresApprovalForEveryWrite)
+        {
+            return true;
+        }
+
+        return totals.Files + 1 > thresholds.MaxAutoWriteFiles
+            || totals.Lines + estimate.AddedLines + estimate.DeletedLines > thresholds.MaxAutoWriteLines
+            || totals.Bytes + estimate.AfterBytes > thresholds.MaxAutoWriteBytes;
     }
 
     /// <summary>
@@ -799,6 +830,7 @@ public sealed class AgentLoop
         ToolContext context,
         IReadOnlyList<ModelToolCall> calls,
         ChangeSetTotals totals,
+        WriteApprovalThresholds thresholds,
         CancellationToken cancellationToken)
     {
         var tickets = new Dictionary<string, ApprovalTicket>(StringComparer.Ordinal);
@@ -831,7 +863,7 @@ public sealed class AgentLoop
                 }
 
                 var estimate = ChangeSetService.Estimate(tool.Name, document.RootElement, intent.PathScope);
-                var exceeds = ExceedsAutoWriteThreshold(projected, estimate);
+                var exceeds = ExceedsAutoWriteThreshold(thresholds, projected, estimate);
                 projected = projected.Add(estimate);
 
                 if (exceeds)
@@ -862,7 +894,8 @@ public sealed class AgentLoop
                 candidates
                     .Select(item => new BatchApprovalInput(item.Tool, item.Document.RootElement, item.Call.ArgumentsJson))
                     .ToArray(),
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                allowSessionExemption: !thresholds.RequiresApprovalForEveryWrite).ConfigureAwait(false);
 
             for (var index = 0; index < candidates.Count; index++)
             {
