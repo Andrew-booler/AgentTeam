@@ -1,0 +1,19 @@
+# 基线 5f54704..被验收分支 50c0bf9
+M	src/AgentTeam.App/MainWindow.axaml
+M	src/AgentTeam.Presentation/MainWindowViewModel.cs
+A	tests/AgentTeam.Integration.Tests/NetworkRetryTests.cs
+
+# 基线 5f54704..test/d3-acceptance 260dfc8
+M	src/AgentTeam.App/MainWindow.axaml
+M	src/AgentTeam.Presentation/MainWindowViewModel.cs
+A	tests/AgentTeam.Integration.Tests/D3AcceptanceTests.cs
+A	tests/AgentTeam.Integration.Tests/NetworkRetryTests.cs
+
+# git show --stat 50c0bf9
+50c0bf9b9e5f4fb2632d443f9df239273969ef61 Front Mon Dec 21 13:20:32 2026 +0800
+feat(ui): 断网失败可重试（P1-13 D3 / R28）
+
+ src/AgentTeam.App/MainWindow.axaml                 |  30 +-
+ src/AgentTeam.Presentation/MainWindowViewModel.cs  | 121 ++++++-
+ .../NetworkRetryTests.cs                           | 363 +++++++++++++++++++++
+ 3 files changed, 509 insertions(+), 5 deletions(-)

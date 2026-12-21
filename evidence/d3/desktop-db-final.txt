@@ -1,0 +1,8 @@
+== 桌面抽查数据库终态（XDG_DATA_HOME=/tmp/d3-desktop/xdg）
+run id=dd5f1b9d398e43a7be46e35864be835f status=failed stop=fatalError parent=None started=2026-12-21T05:33:17.4722597+00:00
+run id=1af3e00d144d422d93cf0f143d893a1b status=failed stop=fatalError parent=None started=2026-12-21T05:36:02.0238065+00:00
+item run=1af3e00d144d422d93cf0f143d893a1b seq=1 kind=userMessage payload={"text":"\u684C\u9762\u65AD\u7F51\u91CD\u8BD5\u62BD\u67E5"}
+item run=dd5f1b9d398e43a7be46e35864be835f seq=1 kind=userMessage payload={"text":"\u684C\u9762\u65AD\u7F51\u91CD\u8BD5\u62BD\u67E5"}
+event run=dd5f1b9d398e43a7be46e35864be835f seq=3 type=runFinished payload={"status":"Failed","stopReason":"FatalError","steps":0,"tokensIn":0,"tokensOut":0,"costEstimatedUsd":null,"costSettledUsd":null,"costCompactionUsd":0,"unpricedCalls":1,"priceStatus":"unpriced","errorCode":"model.network","message":"\u65E0\u6CD5\u8FDE\u63A5\u6A21\u578B\u670D\u52A1"}
+event run=1af3e00d144d422d93cf0f143d893a1b seq=6 type=runFinished payload={"status":"Failed","stopReason":"FatalError","steps":0,"tokensIn":0,"tokensOut":0,"costEstimatedUsd":null,"costSettledUsd":null,"costCompactionUsd":0,"unpricedCalls":1,"priceStatus":"unpriced","errorCode":"model.credentialMissing","message":"\u672A\u627E\u5230\u51ED\u636E\u5F15\u7528\uFF1AAgentTeam.OpenAI.Main"}
+events_total=6
