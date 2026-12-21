@@ -10,13 +10,47 @@
 
     <!-- 顶部状态栏 -->
     <Border Grid.Row="0" Background="#1b1b1b" Padding="12,8">
-      <StackPanel Orientation="Horizontal" Spacing="20">
-        <TextBlock Text="{Binding StatusText}" FontWeight="SemiBold" />
-        <TextBlock Text="{Binding StepsText}" Opacity="0.75" />
-        <TextBlock Text="{Binding ReadPolicyText}" Opacity="0.75" />
-        <TextBlock Text="{Binding ChangeSetSummaryText}" Opacity="0.75" />
-        <TextBlock Text="{Binding CostSummaryText}" Opacity="0.75" />
-      </StackPanel>
+      <Grid ColumnDefinitions="*,Auto">
+        <!-- 状态项在窄窗口自动换行，避免压到右侧档位控件 -->
+        <WrapPanel Grid.Column="0"
+                   Orientation="Horizontal"
+                   VerticalAlignment="Center"
+                   Margin="0,0,12,0">
+          <TextBlock Text="{Binding StatusText}" FontWeight="SemiBold" Margin="0,0,20,0" />
+          <TextBlock Text="{Binding StepsText}" Opacity="0.75" Margin="0,0,20,0" />
+          <TextBlock Text="{Binding ReadPolicyText}" Opacity="0.75" Margin="0,0,20,0" />
+          <TextBlock Text="{Binding ChangeSetSummaryText}" Opacity="0.75" Margin="0,0,20,0" />
+          <TextBlock Text="{Binding CostSummaryText}" Opacity="0.75" Margin="0,0,20,0" />
+        </WrapPanel>
+
+        <!-- 档位切换：切换后下一次模型调用走新档位，已有会话上下文不丢 -->
+        <StackPanel Grid.Column="1"
+                    Orientation="Horizontal"
+                    Spacing="8"
+                    VerticalAlignment="Center">
+          <TextBlock Text="档位"
+                     Opacity="0.75"
+                     VerticalAlignment="Center" />
+          <ComboBox Width="250"
+                    ItemsSource="{Binding Providers}"
+                    SelectedItem="{Binding SelectedProvider, Mode=TwoWay}"
+                    VerticalAlignment="Center"
+                    ToolTip.Tip="{Binding ProviderSummaryText}"
+                    AutomationProperties.Name="当前 provider 档位">
+            <ComboBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock Text="{Binding Id}" FontWeight="SemiBold" />
+                  <TextBlock Text="{Binding CapabilityText}" FontSize="11" Opacity="0.6" />
+                </StackPanel>
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+          <Button Content="设置"
+                  Command="{Binding OpenSettingsCommand}"
+                  AutomationProperties.Name="打开模型档位设置" />
+        </StackPanel>
+      </Grid>
     </Border>
 
     <Grid Grid.Row="1" ColumnDefinitions="260,1,*,1,330">
@@ -131,13 +165,14 @@
 
     <!-- 底部输入区 -->
     <Border Grid.Row="2" Background="#1b1b1b" Padding="10">
-      <Grid ColumnDefinitions="*,Auto,Auto" RowDefinitions="Auto,Auto">
+      <Grid ColumnDefinitions="*,Auto,Auto" RowDefinitions="Auto,Auto,Auto">
         <TextBox Grid.Row="0"
                  Grid.Column="0"
-                 Text="{Binding InputText}"
+                 Text="{Binding InputText, Mode=TwoWay}"
                  AcceptsReturn="True"
                  MinHeight="64"
                  MaxHeight="140"
+                 AutomationProperties.Name="任务输入"
                  PlaceholderText="输入任务，点击发送执行" />
         <Button Grid.Row="0"
                 Grid.Column="1"
@@ -159,6 +194,15 @@
                    Text="{Binding ErrorText}"
                    IsVisible="{Binding HasError}"
                    Foreground="#e06c75"
+                   FontSize="11"
+                   Margin="0,6,0,0"
+                   TextWrapping="Wrap" />
+        <TextBlock Grid.Row="2"
+                   Grid.Column="0"
+                   Grid.ColumnSpan="3"
+                   Text="当前档位不支持工具调用：提交会被直接拒绝（不会发出模型请求）。请切换档位或在“设置”中启用工具调用。"
+                   IsVisible="{Binding ShowProviderCapabilityWarning}"
+                   Foreground="#d7ba7d"
                    FontSize="11"
                    Margin="0,6,0,0"
                    TextWrapping="Wrap" />
@@ -217,6 +261,162 @@
               </ItemsControl.ItemTemplate>
             </ItemsControl>
           </ScrollViewer>
+        </DockPanel>
+      </Border>
+    </Border>
+
+    <!-- 档位设置：维护端点、模型、工具调用能力与凭据引用；导出不含密钥 -->
+    <Border Grid.Row="0"
+            Grid.RowSpan="3"
+            IsVisible="{Binding IsSettingsOpen}"
+            Background="#aa000000">
+      <Border Background="#242424"
+              CornerRadius="8"
+              Padding="16"
+              Margin="32"
+              HorizontalAlignment="Stretch"
+              VerticalAlignment="Stretch"
+              MaxWidth="1000"
+              MaxHeight="640">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,12">
+            <TextBlock Text="模型档位设置" FontSize="16" FontWeight="SemiBold" />
+            <TextBlock Text="档位只保存协议、端点、模型与能力声明；密钥存放在系统凭据管理器，配置与导出都不含密钥。切换档位只影响下一次模型调用，已有会话上下文不丢失。"
+                       FontSize="11"
+                       Opacity="0.7"
+                       TextWrapping="Wrap" />
+          </StackPanel>
+
+          <Grid DockPanel.Dock="Bottom"
+                ColumnDefinitions="Auto,Auto,*,Auto"
+                Margin="0,12,0,0">
+            <Button Grid.Column="0"
+                    Content="新增档位"
+                    Command="{Binding AddProviderCommand}"
+                    AutomationProperties.Name="新增 provider 档位" />
+            <Button Grid.Column="1"
+                    Content="导出配置（不含密钥）"
+                    Command="{Binding ExportProvidersCommand}"
+                    Margin="8,0,0,0"
+                    AutomationProperties.Name="导出 provider 配置" />
+            <Button Grid.Column="3"
+                    Content="关闭"
+                    Command="{Binding CloseSettingsCommand}"
+                    AutomationProperties.Name="关闭档位设置" />
+          </Grid>
+
+          <Grid ColumnDefinitions="320,16,*">
+            <DockPanel Grid.Column="0">
+              <TextBlock DockPanel.Dock="Top"
+                         Text="已配置档位"
+                         FontWeight="SemiBold"
+                         Margin="0,0,0,6" />
+              <ListBox ItemsSource="{Binding Providers}"
+                       SelectedItem="{Binding SelectedSettingProvider, Mode=TwoWay}"
+                       Background="#1b1b1b"
+                       CornerRadius="6"
+                       AutomationProperties.Name="已配置的 provider 档位列表">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <Grid ColumnDefinitions="*,Auto" Margin="2,4">
+                      <StackPanel Spacing="2">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                          <TextBlock Text="{Binding Id}" FontWeight="SemiBold" />
+                          <Border Background="#2f6f4f"
+                                  CornerRadius="3"
+                                  Padding="4,0"
+                                  IsVisible="{Binding IsActive}">
+                            <TextBlock Text="当前" FontSize="10" />
+                          </Border>
+                        </StackPanel>
+                        <TextBlock Text="{Binding Model}"
+                                   FontSize="11"
+                                   Opacity="0.7"
+                                   TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding CapabilityText}"
+                                   FontSize="10"
+                                   Opacity="0.55" />
+                        <TextBlock Text="{Binding Endpoint}"
+                                   FontSize="10"
+                                   Opacity="0.45"
+                                   TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                      <Button Grid.Column="1"
+                              Content="设为当前"
+                              FontSize="11"
+                              Margin="6,0,0,0"
+                              VerticalAlignment="Center"
+                              Command="{Binding $parent[Window].DataContext.SetActiveProviderCommand}"
+                              CommandParameter="{Binding Id}" />
+                    </Grid>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </DockPanel>
+
+            <ScrollViewer Grid.Column="2">
+              <StackPanel Spacing="8">
+                <TextBlock Text="{Binding ProviderEditorTitle}" FontWeight="SemiBold" />
+
+                <StackPanel Spacing="4">
+                  <TextBlock Text="档位名称（保存后不可修改）" FontSize="11" Opacity="0.7" />
+                  <TextBox Text="{Binding EditProviderId, Mode=TwoWay}"
+                           IsEnabled="{Binding IsNewProvider}"
+                           PlaceholderText="例如 main"
+                           AutomationProperties.Name="档位名称" />
+                </StackPanel>
+
+                <StackPanel Spacing="4">
+                  <TextBlock Text="端点（OpenAI 兼容 BaseUrl）" FontSize="11" Opacity="0.7" />
+                  <TextBox Text="{Binding EditEndpoint, Mode=TwoWay}"
+                           PlaceholderText="https://example.com/v1"
+                           AutomationProperties.Name="档位端点" />
+                </StackPanel>
+
+                <StackPanel Spacing="4">
+                  <TextBlock Text="模型" FontSize="11" Opacity="0.7" />
+                  <TextBox Text="{Binding EditModel, Mode=TwoWay}"
+                           PlaceholderText="例如 qwen3.8-27b"
+                           AutomationProperties.Name="档位模型" />
+                </StackPanel>
+
+                <StackPanel Spacing="4">
+                  <TextBlock Text="凭据引用名（密钥请存系统凭据管理器）" FontSize="11" Opacity="0.7" />
+                  <TextBox Text="{Binding EditCredentialRef, Mode=TwoWay}"
+                           PlaceholderText="例如 AgentTeam.OpenAI.Main"
+                           AutomationProperties.Name="档位凭据引用" />
+                </StackPanel>
+
+                <CheckBox Content="支持工具调用"
+                          IsChecked="{Binding EditToolCalling, Mode=TwoWay}"
+                          AutomationProperties.Name="档位是否支持工具调用" />
+                <TextBlock Text="关闭后该档位只能纯聊天；提交带工具的任务会被直接拒绝，不会发出模型请求。"
+                           FontSize="10"
+                           Opacity="0.55"
+                           TextWrapping="Wrap" />
+
+                <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                  <Button Content="保存档位"
+                          Command="{Binding SaveProviderCommand}"
+                          AutomationProperties.Name="保存档位" />
+                  <Button Content="删除档位"
+                          Command="{Binding DeleteProviderCommand}"
+                          AutomationProperties.Name="删除档位" />
+                </StackPanel>
+
+                <TextBlock Text="{Binding SettingsStatusText}"
+                           IsVisible="{Binding HasSettingsStatus}"
+                           Foreground="#98c379"
+                           FontSize="11"
+                           TextWrapping="Wrap" />
+                <TextBlock Text="{Binding SettingsErrorText}"
+                           IsVisible="{Binding HasSettingsError}"
+                           Foreground="#e06c75"
+                           FontSize="11"
+                           TextWrapping="Wrap" />
+              </StackPanel>
+            </ScrollViewer>
+          </Grid>
         </DockPanel>
       </Border>
     </Border>

@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Text.Json;
 using System.Windows.Input;
 using AgentTeam.Core;
+using AgentTeam.Model;
 using AgentTeam.Runtime;
 
 namespace AgentTeam.Presentation;
@@ -157,8 +158,21 @@ public sealed class MainWindowViewModel : ObservableObject
     private readonly RunReplayService _replays;
     private readonly string _readPolicyText;
     private readonly IUiDispatcher _ui;
+    private readonly IProviderSettingsGateway? _providers;
 
     private SessionRow? _selectedSession;
+    private ProviderRow? _selectedProvider;
+    private ProviderRow? _selectedSettingProvider;
+    private bool _suppressProviderSync;
+    private bool _isSettingsOpen;
+    private bool _isNewProvider;
+    private string _editProviderId = string.Empty;
+    private string _editEndpoint = string.Empty;
+    private string _editModel = string.Empty;
+    private string _editCredentialRef = string.Empty;
+    private bool _editToolCalling = true;
+    private string _settingsStatusText = string.Empty;
+    private string _settingsErrorText = string.Empty;
     private string _inputText = string.Empty;
     private string _statusText = "就绪";
     private string _stepsText = "步数 0 · tokens 0/0";
@@ -181,7 +195,8 @@ public sealed class MainWindowViewModel : ObservableObject
         string readPolicyText,
         IApprovalGateway approvals,
         IChangeSetGateway changeSets,
-        IUiDispatcher? ui = null)
+        IUiDispatcher? ui = null,
+        IProviderSettingsGateway? providers = null)
     {
         _store = store;
         _runner = runner;
@@ -190,6 +205,7 @@ public sealed class MainWindowViewModel : ObservableObject
         _approvals = approvals;
         _changeSets = changeSets;
         _ui = ui ?? InlineUiDispatcher.Instance;
+        _providers = providers;
         _replays = new RunReplayService(store);
 
         SendCommand = new AsyncCommand(SendAsync, () => !IsBusy && SelectedSession is not null);
@@ -199,6 +215,43 @@ public sealed class MainWindowViewModel : ObservableObject
         ApproveCommand = new AsyncCommand<string>(ApproveAsync);
         DenyCommand = new AsyncCommand<string>(DenyAsync);
         CancelApprovalsCommand = new AsyncCommand(CancelApprovalsAsync, () => HasPendingApprovals);
+        OpenSettingsCommand = new AsyncCommand(() =>
+        {
+            OpenSettings();
+            return Task.CompletedTask;
+        });
+        CloseSettingsCommand = new AsyncCommand(() =>
+        {
+            CloseSettings();
+            return Task.CompletedTask;
+        });
+        AddProviderCommand = new AsyncCommand(() =>
+        {
+            BeginNewProvider();
+            return Task.CompletedTask;
+        });
+        SaveProviderCommand = new AsyncCommand(() =>
+        {
+            SaveProvider();
+            return Task.CompletedTask;
+        });
+        DeleteProviderCommand = new AsyncCommand(() =>
+        {
+            DeleteProvider();
+            return Task.CompletedTask;
+        });
+        SetActiveProviderCommand = new AsyncCommand<string>(providerId =>
+        {
+            SetActiveProvider(providerId);
+            return Task.CompletedTask;
+        });
+        ExportProvidersCommand = new AsyncCommand(() =>
+        {
+            ExportProviders();
+            return Task.CompletedTask;
+        });
+
+        ReloadProviders();
     }
 
     public ObservableCollection<SessionRow> Sessions { get; } = [];
@@ -210,6 +263,9 @@ public sealed class MainWindowViewModel : ObservableObject
     public ObservableCollection<ChangeSetFileRow> ChangeSetFiles { get; } = [];
 
     public ObservableCollection<WithdrawFileRow> WithdrawFiles { get; } = [];
+
+    /// <summary>已配置的 provider 档位，按 Id 排序；行是快照，切换后整体重建。</summary>
+    public ObservableCollection<ProviderRow> Providers { get; } = [];
 
     public AsyncCommand SendCommand { get; }
 
@@ -225,7 +281,171 @@ public sealed class MainWindowViewModel : ObservableObject
 
     public AsyncCommand CancelApprovalsCommand { get; }
 
+    public AsyncCommand OpenSettingsCommand { get; }
+
+    public AsyncCommand CloseSettingsCommand { get; }
+
+    public AsyncCommand AddProviderCommand { get; }
+
+    public AsyncCommand SaveProviderCommand { get; }
+
+    public AsyncCommand DeleteProviderCommand { get; }
+
+    public AsyncCommand<string> SetActiveProviderCommand { get; }
+
+    public AsyncCommand ExportProvidersCommand { get; }
+
     public string ReadPolicyText => _readPolicyText;
+
+    /// <summary>顶部下拉的当前档位；切换即设为当前，仅影响下一次模型调用。</summary>
+    public ProviderRow? SelectedProvider
+    {
+        get => _selectedProvider;
+        set
+        {
+            if (!SetField(ref _selectedProvider, value))
+            {
+                return;
+            }
+
+            RaisePropertyChanged(nameof(ProviderSummaryText));
+            RaisePropertyChanged(nameof(ShowProviderCapabilityWarning));
+
+            if (_suppressProviderSync || value is null || _providers is null)
+            {
+                return;
+            }
+
+            if (string.Equals(_providers.ActiveProviderId, value.Id, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            try
+            {
+                if (_providers.SetActive(value.Id))
+                {
+                    ReloadProviders(value.Id);
+                }
+            }
+            catch (Exception)
+            {
+                ErrorText = "切换档位失败，请检查设置文件是否可写。";
+                ReloadProviders();
+            }
+        }
+    }
+
+    /// <summary>设置面板列表的选中项；选中即载入右侧编辑表单。</summary>
+    public ProviderRow? SelectedSettingProvider
+    {
+        get => _selectedSettingProvider;
+        set
+        {
+            if (!SetField(ref _selectedSettingProvider, value))
+            {
+                return;
+            }
+
+            if (value is not null)
+            {
+                LoadEditor(value);
+            }
+        }
+    }
+
+    public bool IsSettingsOpen
+    {
+        get => _isSettingsOpen;
+        private set => SetField(ref _isSettingsOpen, value);
+    }
+
+    public bool IsNewProvider
+    {
+        get => _isNewProvider;
+        private set
+        {
+            if (SetField(ref _isNewProvider, value))
+            {
+                RaisePropertyChanged(nameof(ProviderEditorTitle));
+            }
+        }
+    }
+
+    public string ProviderEditorTitle => IsNewProvider ? "新增档位" : "编辑档位";
+
+    /// <summary>状态栏摘要：当前档位 Id、模型与工具调用能力。</summary>
+    public string ProviderSummaryText
+    {
+        get
+        {
+            var active = _selectedProvider;
+            return active is null
+                ? "档位：未配置"
+                : $"档位：{active.Id} · {active.Model} · {active.CapabilityText}";
+        }
+    }
+
+    /// <summary>当前档位不支持工具调用时，在输入区提前提示，避免用户提交后才被拒绝。</summary>
+    public bool ShowProviderCapabilityWarning => _selectedProvider is { IsToolCalling: false };
+
+    public string EditProviderId
+    {
+        get => _editProviderId;
+        set => SetField(ref _editProviderId, value);
+    }
+
+    public string EditEndpoint
+    {
+        get => _editEndpoint;
+        set => SetField(ref _editEndpoint, value);
+    }
+
+    public string EditModel
+    {
+        get => _editModel;
+        set => SetField(ref _editModel, value);
+    }
+
+    public string EditCredentialRef
+    {
+        get => _editCredentialRef;
+        set => SetField(ref _editCredentialRef, value);
+    }
+
+    public bool EditToolCalling
+    {
+        get => _editToolCalling;
+        set => SetField(ref _editToolCalling, value);
+    }
+
+    public string SettingsStatusText
+    {
+        get => _settingsStatusText;
+        private set
+        {
+            if (SetField(ref _settingsStatusText, value))
+            {
+                RaisePropertyChanged(nameof(HasSettingsStatus));
+            }
+        }
+    }
+
+    public bool HasSettingsStatus => SettingsStatusText.Length > 0;
+
+    public string SettingsErrorText
+    {
+        get => _settingsErrorText;
+        private set
+        {
+            if (SetField(ref _settingsErrorText, value))
+            {
+                RaisePropertyChanged(nameof(HasSettingsError));
+            }
+        }
+    }
+
+    public bool HasSettingsError => SettingsErrorText.Length > 0;
 
     public string InputText
     {
@@ -404,6 +624,320 @@ public sealed class MainWindowViewModel : ObservableObject
                 target.Add(row);
             }
         });
+    }
+
+    /// <summary>按目录内容重建档位行；<paramref name="activeId"/> 为空时以目录的当前档位为准。</summary>
+    private void ReloadProviders(string? activeId = null)
+    {
+        if (_providers is null)
+        {
+            return;
+        }
+
+        var active = activeId ?? _providers.ActiveProviderId;
+        var rows = _providers.Profiles
+            .OrderBy(profile => profile.Id, StringComparer.Ordinal)
+            .Select(profile => new ProviderRow(profile, string.Equals(profile.Id, active, StringComparison.Ordinal)))
+            .ToList();
+
+        ApplyItems(Providers, rows);
+
+        _suppressProviderSync = true;
+        try
+        {
+            _selectedProvider = rows.FirstOrDefault(row => row.Id == active);
+            _selectedSettingProvider = rows.FirstOrDefault(row => row.Id == _selectedSettingProvider?.Id);
+        }
+        finally
+        {
+            _suppressProviderSync = false;
+        }
+
+        RaisePropertyChanged(nameof(SelectedProvider));
+        RaisePropertyChanged(nameof(SelectedSettingProvider));
+        RaisePropertyChanged(nameof(ProviderSummaryText));
+        RaisePropertyChanged(nameof(ShowProviderCapabilityWarning));
+    }
+
+    public void OpenSettings()
+    {
+        IsSettingsOpen = true;
+        SettingsStatusText = string.Empty;
+        SettingsErrorText = string.Empty;
+
+        if (_selectedSettingProvider is null && Providers.Count > 0)
+        {
+            SelectedSettingProvider = SelectedProvider ?? Providers[0];
+        }
+    }
+
+    public void CloseSettings() => IsSettingsOpen = false;
+
+    /// <summary>清空编辑表单，准备新增档位；默认开启工具调用，避免新档位误落为仅聊天。</summary>
+    public void BeginNewProvider()
+    {
+        _selectedSettingProvider = null;
+        RaisePropertyChanged(nameof(SelectedSettingProvider));
+        IsNewProvider = true;
+        EditProviderId = string.Empty;
+        EditEndpoint = string.Empty;
+        EditModel = string.Empty;
+        EditCredentialRef = string.Empty;
+        EditToolCalling = true;
+        SettingsStatusText = string.Empty;
+        SettingsErrorText = string.Empty;
+    }
+
+    private void LoadEditor(ProviderRow row)
+    {
+        IsNewProvider = false;
+        EditProviderId = row.Id;
+        EditEndpoint = row.Endpoint;
+        EditModel = row.Model;
+        EditCredentialRef = row.CredentialRef;
+        EditToolCalling = row.IsToolCalling;
+        SettingsStatusText = string.Empty;
+        SettingsErrorText = string.Empty;
+    }
+
+    /// <summary>
+    /// 校验并保存编辑中的档位。名称、端点、模型、凭据引用缺一不可；
+    /// 只保存凭据引用名，密钥本身不进入配置。
+    /// </summary>
+    public bool SaveProvider()
+    {
+        if (_providers is null)
+        {
+            SettingsErrorText = "当前环境未启用档位设置。";
+            return false;
+        }
+
+        var id = EditProviderId.Trim();
+        var endpoint = EditEndpoint.Trim();
+        var model = EditModel.Trim();
+        var credentialRef = EditCredentialRef.Trim();
+
+        if (id.Length == 0)
+        {
+            SettingsErrorText = "请填写档位名称（用于区分档位，例如 main）。";
+            return false;
+        }
+
+        if (id.Any(char.IsWhiteSpace))
+        {
+            SettingsErrorText = "档位名称不能包含空格。";
+            return false;
+        }
+
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            SettingsErrorText = "端点必须是 http:// 或 https:// 开头的完整地址。";
+            return false;
+        }
+
+        if (model.Length == 0)
+        {
+            SettingsErrorText = "请填写模型名称。";
+            return false;
+        }
+
+        if (credentialRef.Length == 0)
+        {
+            SettingsErrorText = "请填写凭据引用名；密钥本身保存在系统凭据管理器，不要填在这里。";
+            return false;
+        }
+
+        var existing = _providers.Profiles.FirstOrDefault(profile => profile.Id == id);
+        if (IsNewProvider && existing is not null)
+        {
+            SettingsErrorText = $"档位「{id}」已存在，请换一个名称，或先在列表中选择它编辑。";
+            return false;
+        }
+
+        if (!IsNewProvider && existing is null)
+        {
+            SettingsErrorText = "档位名称保存后不可修改；如需新名称，请先新增一个档位。";
+            return false;
+        }
+
+        var capabilities = existing?.Capabilities ?? new ProviderCapabilities(ToolCalling: true);
+        var profile = new ProviderProfile(
+            id,
+            existing?.Protocol ?? ProviderProtocol.OpenAiChat,
+            endpoint,
+            model,
+            credentialRef,
+            capabilities with { ToolCalling = EditToolCalling },
+            existing?.Settings ?? new ProviderSettings());
+
+        try
+        {
+            _providers.Save(profile);
+        }
+        catch (Exception)
+        {
+            SettingsErrorText = "保存失败，请检查设置文件是否可写。";
+            return false;
+        }
+
+        // 保存只更新目录，不改变当前档位；当前档位只由顶部下拉或“设为当前”决定。
+        ReloadProviders();
+        var saved = Providers.FirstOrDefault(row => row.Id == id);
+        if (saved is not null)
+        {
+            SelectedSettingProvider = saved;
+        }
+
+        IsNewProvider = false;
+        SettingsErrorText = string.Empty;
+        SettingsStatusText = $"已保存档位「{id}」：只保存凭据引用，未保存密钥。";
+        return true;
+    }
+
+    /// <summary>删除编辑中的档位；至少保留一个，删除当前档位时自动切到第一个剩余档位。</summary>
+    public bool DeleteProvider()
+    {
+        if (_providers is null)
+        {
+            SettingsErrorText = "当前环境未启用档位设置。";
+            return false;
+        }
+
+        var target = _selectedSettingProvider;
+        if (target is null)
+        {
+            SettingsErrorText = "请先在列表中选择要删除的档位。";
+            return false;
+        }
+
+        if (_providers.Profiles.Count <= 1)
+        {
+            SettingsErrorText = "至少保留一个档位，无法删除最后一个。";
+            return false;
+        }
+
+        bool removed;
+        try
+        {
+            removed = _providers.Remove(target.Id);
+        }
+        catch (Exception)
+        {
+            SettingsErrorText = "删除失败，请检查设置文件是否可写。";
+            return false;
+        }
+
+        if (!removed)
+        {
+            SettingsErrorText = "删除失败：档位不存在，或至少需要保留一个档位。";
+            return false;
+        }
+
+        var activeId = _providers.ActiveProviderId;
+        _selectedSettingProvider = null;
+        ReloadProviders();
+
+        var next = Providers.FirstOrDefault(row => row.Id == activeId) ?? Providers.FirstOrDefault();
+        if (next is not null)
+        {
+            SelectedSettingProvider = next;
+        }
+        else
+        {
+            BeginNewProvider();
+        }
+
+        SettingsErrorText = string.Empty;
+        SettingsStatusText = activeId is null
+            ? $"已删除档位「{target.Id}」。"
+            : $"已删除档位「{target.Id}」，当前档位：{activeId}。";
+        return true;
+    }
+
+    /// <summary>把档位设为当前；只影响下一次模型调用，已存上下文不动。</summary>
+    public bool SetActiveProvider(string providerId)
+    {
+        if (_providers is null)
+        {
+            SettingsErrorText = "当前环境未启用档位设置。";
+            return false;
+        }
+
+        try
+        {
+            if (!_providers.SetActive(providerId))
+            {
+                SettingsErrorText = $"档位「{providerId}」不存在，无法设为当前。";
+                return false;
+            }
+        }
+        catch (Exception)
+        {
+            SettingsErrorText = "切换失败，请检查设置文件是否可写。";
+            return false;
+        }
+
+        ReloadProviders(providerId);
+        var row = Providers.FirstOrDefault(item => item.Id == providerId);
+        if (row is not null)
+        {
+            _selectedSettingProvider = row;
+            RaisePropertyChanged(nameof(SelectedSettingProvider));
+        }
+
+        SettingsErrorText = string.Empty;
+        SettingsStatusText = $"当前档位已切换为「{providerId}」，下一次模型调用生效；已有会话上下文不受影响。";
+        return true;
+    }
+
+    /// <summary>导出非敏感配置并返回写入路径；失败时返回 null 并在设置面板给出原因。</summary>
+    public string? ExportProviders()
+    {
+        if (_providers is null)
+        {
+            SettingsErrorText = "当前环境未启用档位设置。";
+            return null;
+        }
+
+        try
+        {
+            var path = _providers.ExportConfig();
+            SettingsErrorText = string.Empty;
+            SettingsStatusText = $"已导出 {_providers.Profiles.Count} 个档位（不含密钥）：{path}";
+            return path;
+        }
+        catch (Exception)
+        {
+            SettingsErrorText = "导出失败，请检查导出目录是否可写。";
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 提交前的能力校验：档位未声明工具调用能力时直接拒绝，不发起运行、不发 HTTP 请求。
+    /// 返回 null 表示可以提交。
+    /// </summary>
+    private string? ValidateProviderForSubmit()
+    {
+        if (_providers is null)
+        {
+            return null;
+        }
+
+        var active = _providers.ActiveProvider;
+        if (active is null)
+        {
+            return "当前没有可用的 provider 档位，请先在“设置”中添加一个档位。";
+        }
+
+        if (active.Capabilities.ToolCalling)
+        {
+            return null;
+        }
+
+        return $"当前档位「{active.Id}」未声明工具调用能力，任务已拒绝提交，未发出任何模型请求。"
+            + "请在顶部切换到支持工具调用的档位，或在“设置”中为该档位启用工具调用。";
     }
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
@@ -587,6 +1121,15 @@ public sealed class MainWindowViewModel : ObservableObject
         var prompt = InputText.Trim();
         if (prompt.Length == 0)
         {
+            return;
+        }
+
+        // 能力校验先于运行入口：不满足时保留输入、给出原因，且不产生任何模型请求。
+        var rejection = ValidateProviderForSubmit();
+        if (rejection is not null)
+        {
+            StatusText = "提交被拒绝";
+            ErrorText = rejection;
             return;
         }
 

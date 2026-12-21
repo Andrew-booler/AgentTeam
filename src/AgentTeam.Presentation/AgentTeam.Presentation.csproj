@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\AgentTeam.Core\AgentTeam.Core.csproj" />
+    <ProjectReference Include="..\AgentTeam.Model\AgentTeam.Model.csproj" />
     <ProjectReference Include="..\AgentTeam.Runtime\AgentTeam.Runtime.csproj" />
   </ItemGroup>
 
