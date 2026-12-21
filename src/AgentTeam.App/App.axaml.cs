@@ -27,6 +27,7 @@ public partial class App : Application
                 composition,
                 composition,
                 new AvaloniaUiDispatcher(),
+                composition,
                 composition);
 
             desktop.MainWindow = new MainWindow { DataContext = viewModel };
@@ -47,6 +48,7 @@ internal sealed class AppComposition :
     IApprovalGateway,
     IChangeSetGateway,
     IProviderSettingsGateway,
+    IWriteThresholdGateway,
     IDisposable
 {
     private const string SystemPrompt =
@@ -57,6 +59,7 @@ internal sealed class AppComposition :
     private readonly AgentLoop _loop;
     private readonly string _workspaceRoot;
     private readonly ProviderCatalog _providers;
+    private readonly TrustedSettingsStore _settings;
 
     public AppComposition()
     {
@@ -82,6 +85,7 @@ internal sealed class AppComposition :
         var artifacts = new SqliteArtifactStore(storeOptions);
 
         var settings = new TrustedSettingsStore(Path.Combine(local, "AgentTeam", "settings.json"));
+        _settings = settings;
         var readPolicy = new ReadPolicyService(settings, Store);
         readPolicy.InitializeAsync().GetAwaiter().GetResult();
         ReadPolicyText = $"读取档位：{readPolicy.Current.Mode}";
@@ -145,6 +149,13 @@ internal sealed class AppComposition :
     public bool Remove(string providerId) => _providers.Remove(providerId);
 
     public string ExportConfig() => _providers.ExportToFile();
+
+    /// <summary>设置页读取写入阈值：只读当前值，不写盘；缺失或非法字段由 store 回退默认并给出字段名。</summary>
+    public WriteApprovalLoadResult Load() => _settings.LoadWriteApproval();
+
+    /// <summary>设置页保存写入阈值：只更新阈值段，保留读取档位等其余段。</summary>
+    public bool TrySave(WriteApprovalThresholds thresholds, out string? errorMessage)
+        => _settings.TrySaveWriteApproval(thresholds, out errorMessage);
 
     public IReadOnlyList<ApprovalRequest> Pending => Approvals.Pending;
 
