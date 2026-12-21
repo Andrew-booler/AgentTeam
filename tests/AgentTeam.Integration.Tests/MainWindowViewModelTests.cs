@@ -7,6 +7,7 @@ using AgentTeam.Model;
 using AgentTeam.Presentation;
 using AgentTeam.Runtime;
 using AgentTeam.Storage;
+using AgentTeam.Tools;
 
 namespace AgentTeam.Integration.Tests;
 
@@ -508,10 +509,172 @@ public sealed class MainWindowViewModelTests : IDisposable
         Assert.Equal(string.Empty, viewModel.InputText);
     }
 
+    /// <summary>
+    /// 写入阈值区块的视图模型用例：默认值回显、非法值就地拒绝且不写盘、保存后读取一致、
+    /// 恢复默认、0 的提示与保存、后台线程通知经 IUiDispatcher 回到 UI 线程。
+    /// 校验规则与文案来自后端 <c>WriteApprovalThresholds</c>，用例只断言界面不回写一套规则。
+    /// </summary>
+    [Fact]
+    public void Thresholds_show_defaults_when_settings_file_has_no_write_approval_section()
+    {
+        var settingsPath = Path.Combine(_root, "settings.json");
+        var viewModel = CreateViewModel(
+            writeThresholds: new StoreWriteThresholdGateway(new TrustedSettingsStore(settingsPath)));
+
+        Assert.Equal("10", viewModel.ThresholdFilesText);
+        Assert.Equal("300", viewModel.ThresholdLinesText);
+        Assert.Equal("2097152", viewModel.ThresholdBytesText);
+        Assert.Equal("0 = 所有写入都需确认（关闭会话豁免）", viewModel.ThresholdZeroHint);
+        Assert.False(viewModel.HasThresholdWarning);
+        Assert.False(viewModel.HasThresholdError);
+        Assert.False(File.Exists(settingsPath));
+    }
+
+    [Theory]
+    [InlineData("1001", null, null, WriteApprovalThresholds.FilesErrorMessage)]
+    [InlineData("-1", null, null, WriteApprovalThresholds.FilesErrorMessage)]
+    [InlineData("2.5", null, null, WriteApprovalThresholds.FilesErrorMessage)]
+    [InlineData("", null, null, WriteApprovalThresholds.FilesErrorMessage)]
+    [InlineData(null, "100001", null, WriteApprovalThresholds.LinesErrorMessage)]
+    [InlineData(null, null, "1073741825", WriteApprovalThresholds.BytesErrorMessage)]
+    public void Invalid_thresholds_are_rejected_with_backend_message_and_not_written(
+        string? files,
+        string? lines,
+        string? bytes,
+        string expectedMessage)
+    {
+        var settingsPath = Path.Combine(_root, "settings.json");
+        Directory.CreateDirectory(_root);
+        File.WriteAllText(settingsPath, """{"readAccess":{"mode":"DenyOutside","allowlistDirectories":[]}}""");
+        var before = File.ReadAllText(settingsPath);
+        var viewModel = CreateViewModel(
+            writeThresholds: new StoreWriteThresholdGateway(new TrustedSettingsStore(settingsPath)));
+
+        if (files is not null)
+        {
+            viewModel.ThresholdFilesText = files;
+        }
+
+        if (lines is not null)
+        {
+            viewModel.ThresholdLinesText = lines;
+        }
+
+        if (bytes is not null)
+        {
+            viewModel.ThresholdBytesText = bytes;
+        }
+
+        Assert.False(viewModel.SaveWriteThresholds());
+        Assert.Equal(expectedMessage, viewModel.ThresholdErrorText);
+        Assert.True(viewModel.HasThresholdError);
+        Assert.False(viewModel.HasThresholdStatus);
+        Assert.Equal(before, File.ReadAllText(settingsPath));
+        Assert.Equal(
+            WriteApprovalThresholds.Default,
+            new TrustedSettingsStore(settingsPath).LoadWriteApproval().Thresholds);
+    }
+
+    [Fact]
+    public void Saving_thresholds_persists_values_and_keeps_read_access_section()
+    {
+        var settingsPath = Path.Combine(_root, "settings.json");
+        Directory.CreateDirectory(_root);
+        File.WriteAllText(settingsPath, """{"readAccess":{"mode":"DenyOutside","allowlistDirectories":[]}}""");
+        var store = new TrustedSettingsStore(settingsPath);
+        var viewModel = CreateViewModel(writeThresholds: new StoreWriteThresholdGateway(store));
+
+        viewModel.ThresholdFilesText = "3";
+        viewModel.ThresholdLinesText = "50";
+        viewModel.ThresholdBytesText = "1024";
+
+        Assert.True(viewModel.SaveWriteThresholds());
+        Assert.False(viewModel.HasThresholdError);
+        Assert.Contains("下一次运行生效", viewModel.ThresholdStatusText);
+
+        var reloaded = new TrustedSettingsStore(settingsPath).LoadWriteApproval();
+        Assert.Equal(new WriteApprovalThresholds(3, 50, 1024), reloaded.Thresholds);
+        Assert.Equal(ReadAccessMode.DenyOutside, store.LoadReadPolicy().Mode);
+
+        var second = CreateViewModel(
+            writeThresholds: new StoreWriteThresholdGateway(new TrustedSettingsStore(settingsPath)));
+        Assert.Equal("3", second.ThresholdFilesText);
+        Assert.Equal("50", second.ThresholdLinesText);
+        Assert.Equal("1024", second.ThresholdBytesText);
+    }
+
+    [Fact]
+    public void Restore_defaults_writes_default_thresholds()
+    {
+        var gateway = new FakeWriteThresholdGateway(new WriteApprovalThresholds(0, 0, 0));
+        var viewModel = CreateViewModel(writeThresholds: gateway);
+
+        Assert.Equal("0", viewModel.ThresholdFilesText);
+
+        Assert.True(viewModel.RestoreWriteThresholdDefaults());
+
+        Assert.Equal(WriteApprovalThresholds.Default, gateway.Current);
+        Assert.Equal("10", viewModel.ThresholdFilesText);
+        Assert.Equal("300", viewModel.ThresholdLinesText);
+        Assert.Equal("2097152", viewModel.ThresholdBytesText);
+        Assert.Contains("下一次运行生效", viewModel.ThresholdStatusText);
+    }
+
+    [Fact]
+    public void Zero_threshold_is_saved_and_explains_every_write_needs_approval()
+    {
+        var gateway = new FakeWriteThresholdGateway(WriteApprovalThresholds.Default);
+        var viewModel = CreateViewModel(writeThresholds: gateway);
+
+        viewModel.ThresholdFilesText = "0";
+
+        Assert.True(viewModel.SaveWriteThresholds());
+        Assert.Equal(new WriteApprovalThresholds(0, 300, 2097152), gateway.Current);
+        Assert.Contains("所有写入都需人工确认", viewModel.ThresholdStatusText);
+        Assert.Contains("下一次运行生效", viewModel.ThresholdStatusText);
+        Assert.Equal("0 = 所有写入都需确认（关闭会话豁免）", viewModel.ThresholdZeroHint);
+    }
+
+    /// <summary>
+    /// 阈值回显可能在后台线程触发（设置面板刷新/文件读取），
+    /// 属性通知必须经 IUiDispatcher 回到 UI 线程，不能在调用线程就地发。
+    /// </summary>
+    [Fact]
+    public async Task Thresholds_loaded_on_background_thread_notify_via_ui_dispatcher()
+    {
+        var gateway = new FakeWriteThresholdGateway(WriteApprovalThresholds.Default);
+        using var ui = new ThreadedUiDispatcher();
+        var viewModel = CreateViewModel(writeThresholds: gateway, ui: ui);
+        await ui.WaitForIdleAsync();
+        ui.Reset();
+
+        gateway.Current = new WriteApprovalThresholds(7, 70, 700);
+        var offUiThreadNotifications = new List<string>();
+        viewModel.PropertyChanged += (_, args) =>
+        {
+            ui.RecordCallbackThread();
+            if (!ui.IsOnUiThread)
+            {
+                offUiThreadNotifications.Add(args.PropertyName ?? string.Empty);
+            }
+        };
+
+        await Task.Run(viewModel.LoadWriteThresholds);
+        await ui.WaitForIdleAsync();
+
+        Assert.Empty(offUiThreadNotifications);
+        Assert.Equal(0, ui.ForeignCallbackCount);
+        Assert.True(ui.ForeignPostCount > 0);
+        Assert.Equal("7", viewModel.ThresholdFilesText);
+        Assert.Equal("70", viewModel.ThresholdLinesText);
+        Assert.Equal("700", viewModel.ThresholdBytesText);
+    }
+
     private MainWindowViewModel CreateViewModel(
         ISessionRunner? runner = null,
         FakeApprovalGateway? approvals = null,
-        IUiDispatcher? ui = null)
+        IUiDispatcher? ui = null,
+        IWriteThresholdGateway? writeThresholds = null)
     {
         var service = new ChangeSetService(_store, new SqliteArtifactStore(new StoreOptions(_root)));
 
@@ -522,7 +685,8 @@ public sealed class MainWindowViewModelTests : IDisposable
             "读取档位：DenyOutside",
             approvals ?? new FakeApprovalGateway(),
             new StoreChangeSetGateway(_store, service),
-            ui);
+            ui,
+            writeThresholds: writeThresholds);
     }
 
     private async Task<Session> CreateSessionAsync(string title, DateTimeOffset updatedAt)
@@ -715,6 +879,48 @@ public sealed class MainWindowViewModelTests : IDisposable
             _worker.Join(TimeSpan.FromSeconds(5));
             _queue.Dispose();
         }
+    }
+
+    /// <summary>阈值网关替身：记录读取次数与成功保存的值，可注入保存失败。</summary>
+    private sealed class FakeWriteThresholdGateway(WriteApprovalThresholds current) : IWriteThresholdGateway
+    {
+        public WriteApprovalThresholds Current { get; set; } = current;
+
+        public IReadOnlyList<string> InvalidFields { get; set; } = [];
+
+        public List<WriteApprovalThresholds> Saved { get; } = [];
+
+        public bool FailSave { get; set; }
+
+        public WriteApprovalLoadResult Load()
+            => new(Current, InvalidFields);
+
+        public bool TrySave(WriteApprovalThresholds thresholds, out string? errorMessage)
+        {
+            if (FailSave)
+            {
+                errorMessage = WriteApprovalThresholds.SaveFailedMessage;
+                return false;
+            }
+
+            if (!WriteApprovalThresholds.TryValidate(thresholds, out errorMessage))
+            {
+                return false;
+            }
+
+            Current = thresholds;
+            Saved.Add(thresholds);
+            return true;
+        }
+    }
+
+    /// <summary>把真实 <see cref="TrustedSettingsStore"/> 的阈值段适配为视图模型网关，验证读写一致与不覆盖其他段。</summary>
+    private sealed class StoreWriteThresholdGateway(TrustedSettingsStore store) : IWriteThresholdGateway
+    {
+        public WriteApprovalLoadResult Load() => store.LoadWriteApproval();
+
+        public bool TrySave(WriteApprovalThresholds thresholds, out string? errorMessage)
+            => store.TrySaveWriteApproval(thresholds, out errorMessage);
     }
 
     private sealed class FakeRunner(Run? result) : ISessionRunner

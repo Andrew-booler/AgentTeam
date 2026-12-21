@@ -4,6 +4,7 @@ using System.Windows.Input;
 using AgentTeam.Core;
 using AgentTeam.Model;
 using AgentTeam.Runtime;
+using AgentTeam.Tools;
 
 namespace AgentTeam.Presentation;
 
@@ -162,6 +163,7 @@ public sealed class MainWindowViewModel : ObservableObject
     private readonly string _readPolicyText;
     private readonly IUiDispatcher _ui;
     private readonly IProviderSettingsGateway? _providers;
+    private readonly IWriteThresholdGateway? _writeThresholds;
 
     private SessionRow? _selectedSession;
     private ProviderRow? _selectedProvider;
@@ -176,6 +178,12 @@ public sealed class MainWindowViewModel : ObservableObject
     private bool _editToolCalling = true;
     private string _settingsStatusText = string.Empty;
     private string _settingsErrorText = string.Empty;
+    private string _thresholdFilesText = FormatThreshold(WriteApprovalThresholds.Default.MaxAutoWriteFiles);
+    private string _thresholdLinesText = FormatThreshold(WriteApprovalThresholds.Default.MaxAutoWriteLines);
+    private string _thresholdBytesText = FormatThreshold(WriteApprovalThresholds.Default.MaxAutoWriteBytes);
+    private string _thresholdStatusText = string.Empty;
+    private string _thresholdErrorText = string.Empty;
+    private string _thresholdWarningText = string.Empty;
     private string _inputText = string.Empty;
     private string _statusText = "就绪";
     private string _stepsText = "步数 0 · tokens 0/0";
@@ -202,7 +210,8 @@ public sealed class MainWindowViewModel : ObservableObject
         IApprovalGateway approvals,
         IChangeSetGateway changeSets,
         IUiDispatcher? ui = null,
-        IProviderSettingsGateway? providers = null)
+        IProviderSettingsGateway? providers = null,
+        IWriteThresholdGateway? writeThresholds = null)
     {
         _store = store;
         _runner = runner;
@@ -212,6 +221,7 @@ public sealed class MainWindowViewModel : ObservableObject
         _changeSets = changeSets;
         _ui = ui ?? InlineUiDispatcher.Instance;
         _providers = providers;
+        _writeThresholds = writeThresholds;
         _replays = new RunReplayService(store);
 
         SendCommand = new AsyncCommand(SendAsync, () => !IsBusy && SelectedSession is not null);
@@ -257,8 +267,19 @@ public sealed class MainWindowViewModel : ObservableObject
             ExportProviders();
             return Task.CompletedTask;
         });
+        SaveWriteThresholdsCommand = new AsyncCommand(() =>
+        {
+            SaveWriteThresholds();
+            return Task.CompletedTask;
+        });
+        RestoreWriteThresholdDefaultsCommand = new AsyncCommand(() =>
+        {
+            RestoreWriteThresholdDefaults();
+            return Task.CompletedTask;
+        });
 
         SyncProviders();
+        LoadWriteThresholds();
     }
 
     public ObservableCollection<SessionRow> Sessions { get; } = [];
@@ -303,6 +324,10 @@ public sealed class MainWindowViewModel : ObservableObject
     public AsyncCommand<string> SetActiveProviderCommand { get; }
 
     public AsyncCommand ExportProvidersCommand { get; }
+
+    public AsyncCommand SaveWriteThresholdsCommand { get; }
+
+    public AsyncCommand RestoreWriteThresholdDefaultsCommand { get; }
 
     public string ReadPolicyText => _readPolicyText;
 
@@ -461,6 +486,73 @@ public sealed class MainWindowViewModel : ObservableObject
     }
 
     public bool HasSettingsError => SettingsErrorText.Length > 0;
+
+    /// <summary>常显说明：0 是“每次写入都需确认”的开关，不是“关闭确认”或“不受限”。</summary>
+    public string ThresholdZeroHint => "0 = 所有写入都需确认（关闭会话豁免）";
+
+    /// <summary>最大自动写入文件数（文本形态，按十进制整数解析）。</summary>
+    public string ThresholdFilesText
+    {
+        get => _thresholdFilesText;
+        set => SetField(ref _thresholdFilesText, value);
+    }
+
+    /// <summary>最大自动写入行数（新增 + 删除，文本形态）。</summary>
+    public string ThresholdLinesText
+    {
+        get => _thresholdLinesText;
+        set => SetField(ref _thresholdLinesText, value);
+    }
+
+    /// <summary>最大自动写入字节数（文本形态）。</summary>
+    public string ThresholdBytesText
+    {
+        get => _thresholdBytesText;
+        set => SetField(ref _thresholdBytesText, value);
+    }
+
+    public string ThresholdStatusText
+    {
+        get => _thresholdStatusText;
+        private set
+        {
+            if (SetField(ref _thresholdStatusText, value))
+            {
+                RaisePropertyChanged(nameof(HasThresholdStatus));
+            }
+        }
+    }
+
+    public bool HasThresholdStatus => ThresholdStatusText.Length > 0;
+
+    public string ThresholdErrorText
+    {
+        get => _thresholdErrorText;
+        private set
+        {
+            if (SetField(ref _thresholdErrorText, value))
+            {
+                RaisePropertyChanged(nameof(HasThresholdError));
+            }
+        }
+    }
+
+    public bool HasThresholdError => ThresholdErrorText.Length > 0;
+
+    /// <summary>配置文件里阈值字段缺失或非法时的回退提示（文案来自后端，界面不重复实现）。</summary>
+    public string ThresholdWarningText
+    {
+        get => _thresholdWarningText;
+        private set
+        {
+            if (SetField(ref _thresholdWarningText, value))
+            {
+                RaisePropertyChanged(nameof(HasThresholdWarning));
+            }
+        }
+    }
+
+    public bool HasThresholdWarning => ThresholdWarningText.Length > 0;
 
     public string InputText
     {
@@ -769,6 +861,9 @@ public sealed class MainWindowViewModel : ObservableObject
         IsSettingsOpen = true;
         SettingsStatusText = string.Empty;
         SettingsErrorText = string.Empty;
+        ThresholdStatusText = string.Empty;
+        ThresholdErrorText = string.Empty;
+        LoadWriteThresholds();
 
         if (_selectedSettingProvider is null && Providers.Count > 0)
         {
@@ -1017,6 +1112,100 @@ public sealed class MainWindowViewModel : ObservableObject
             return null;
         }
     }
+
+    /// <summary>
+    /// 读取当前写入阈值并回显到设置页。字段缺失或非法时按后端结果回退默认值，
+    /// 只展示后端给出的回退说明，不写盘、不改当前运行已生效的阈值。
+    /// </summary>
+    public void LoadWriteThresholds()
+    {
+        if (_writeThresholds is null)
+        {
+            return;
+        }
+
+        WriteApprovalLoadResult result;
+        try
+        {
+            result = _writeThresholds.Load();
+        }
+        catch (Exception)
+        {
+            ApplyThresholdFields(WriteApprovalThresholds.Default);
+            ThresholdWarningText = string.Empty;
+            ThresholdErrorText = "读取写入阈值失败，已显示默认值。";
+            return;
+        }
+
+        ApplyThresholdFields(result.Thresholds);
+        ThresholdWarningText = result.Warning ?? string.Empty;
+    }
+
+    /// <summary>
+    /// 校验并保存写入阈值：解析与边界校验交给后端 <see cref="WriteApprovalThresholds"/>，
+    /// 非法值就地提示且不调用保存，合法值经网关写入后提示“下一次运行生效”。
+    /// </summary>
+    public bool SaveWriteThresholds()
+    {
+        if (_writeThresholds is null)
+        {
+            ThresholdErrorText = "当前环境未启用写入阈值设置。";
+            return false;
+        }
+
+        if (!WriteApprovalThresholds.TryParse(
+                ThresholdFilesText,
+                ThresholdLinesText,
+                ThresholdBytesText,
+                out var thresholds,
+                out var parseError))
+        {
+            ThresholdStatusText = string.Empty;
+            ThresholdErrorText = parseError ?? WriteApprovalThresholds.FilesErrorMessage;
+            return false;
+        }
+
+        if (!_writeThresholds.TrySave(thresholds, out var saveError))
+        {
+            ThresholdStatusText = string.Empty;
+            ThresholdErrorText = saveError ?? WriteApprovalThresholds.SaveFailedMessage;
+            return false;
+        }
+
+        ApplyThresholdFields(thresholds);
+        ThresholdWarningText = string.Empty;
+        ThresholdErrorText = string.Empty;
+        ThresholdStatusText = thresholds.RequiresApprovalForEveryWrite
+            ? $"已保存写入阈值：{FormatThresholds(thresholds)}；任一维为 0，所有写入都需人工确认，"
+                + "下一次运行生效（当前运行不受影响）。"
+            : $"已保存写入阈值：{FormatThresholds(thresholds)}；下一次运行生效，当前运行不受影响。";
+        return true;
+    }
+
+    /// <summary>恢复默认阈值并立即保存（默认 10 个文件 / 300 行 / 2097152 字节）。</summary>
+    public bool RestoreWriteThresholdDefaults()
+    {
+        ApplyThresholdFields(WriteApprovalThresholds.Default);
+        return SaveWriteThresholds();
+    }
+
+    private void ApplyThresholdFields(WriteApprovalThresholds thresholds)
+    {
+        ThresholdFilesText = FormatThreshold(thresholds.MaxAutoWriteFiles);
+        ThresholdLinesText = FormatThreshold(thresholds.MaxAutoWriteLines);
+        ThresholdBytesText = FormatThreshold(thresholds.MaxAutoWriteBytes);
+    }
+
+    private static string FormatThresholds(WriteApprovalThresholds thresholds)
+        => $"{FormatThreshold(thresholds.MaxAutoWriteFiles)} 个文件 / "
+            + $"{FormatThreshold(thresholds.MaxAutoWriteLines)} 行 / "
+            + $"{FormatThreshold(thresholds.MaxAutoWriteBytes)} 字节";
+
+    private static string FormatThreshold(int value)
+        => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string FormatThreshold(long value)
+        => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>
     /// 提交前的能力校验：档位未声明工具调用能力时直接拒绝，不发起运行、不发 HTTP 请求。
