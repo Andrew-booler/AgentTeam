@@ -1,5 +1,3 @@
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using AgentTeam.Core;
 
 namespace AgentTeam.Tools;
@@ -25,95 +23,6 @@ public interface IOutsideReadSink
 }
 
 /// <summary>
-/// 受信任的用户级设置存储（默认 %LOCALAPPDATA%\AgentTeam\settings.json）。
-/// 只由组合根与用户设置操作使用；不读取工作区内的配置文件，也不读环境变量。
-/// </summary>
-public sealed class TrustedReadPolicyStore
-{
-    private static readonly JsonSerializerOptions JsonOptions = CreateOptions();
-
-    private readonly string _path;
-
-    public TrustedReadPolicyStore(string settingsFilePath) => _path = settingsFilePath;
-
-    public string FilePath => _path;
-
-    public ReadPolicySnapshot Load()
-    {
-        try
-        {
-            if (!File.Exists(_path))
-            {
-                return ReadPolicySnapshot.Default;
-            }
-
-            var settings = JsonSerializer.Deserialize<SettingsFile>(File.ReadAllText(_path), JsonOptions);
-            var mode = settings?.ReadAccess?.Mode ?? ReadAccessMode.DenyOutside;
-            var directories = settings?.ReadAccess?.AllowlistDirectories ?? [];
-
-            return new ReadPolicySnapshot(mode, directories.ToArray());
-        }
-        catch (JsonException)
-        {
-            return ReadPolicySnapshot.Default;
-        }
-        catch (IOException)
-        {
-            return ReadPolicySnapshot.Default;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return ReadPolicySnapshot.Default;
-        }
-    }
-
-    public void Save(ReadPolicySnapshot snapshot)
-    {
-        var directory = Path.GetDirectoryName(_path);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        var settings = new SettingsFile
-        {
-            ReadAccess = new ReadAccessSection
-            {
-                Mode = snapshot.Mode,
-                AllowlistDirectories = snapshot.AllowlistDirectories.ToList()
-            }
-        };
-
-        var temp = _path + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(settings, JsonOptions));
-        File.Move(temp, _path, overwrite: true);
-    }
-
-    private static JsonSerializerOptions CreateOptions()
-    {
-        var options = new JsonSerializerOptions
-        {
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-            WriteIndented = true
-        };
-        options.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
-        return options;
-    }
-
-    private sealed class SettingsFile
-    {
-        public ReadAccessSection? ReadAccess { get; set; }
-    }
-
-    private sealed class ReadAccessSection
-    {
-        public ReadAccessMode Mode { get; set; } = ReadAccessMode.DenyOutside;
-
-        public List<string>? AllowlistDirectories { get; set; }
-    }
-}
-
-/// <summary>
 /// 读取档位的唯一写入口，只供用户设置界面/命令使用；不注册为工具，模型不可见、不可调用。
 /// 档位变更、清单增删都会写事件到独立的设置审计会话。
 /// </summary>
@@ -121,16 +30,16 @@ public sealed class ReadPolicyService
 {
     public const string AuditSessionId = "settings-audit";
 
-    private readonly TrustedReadPolicyStore _settings;
+    private readonly TrustedSettingsStore _settings;
     private readonly IAgentStore _store;
     private readonly TimeProvider _time;
 
-    public ReadPolicyService(TrustedReadPolicyStore settings, IAgentStore store, TimeProvider? timeProvider = null)
+    public ReadPolicyService(TrustedSettingsStore settings, IAgentStore store, TimeProvider? timeProvider = null)
     {
         _settings = settings;
         _store = store;
         _time = timeProvider ?? TimeProvider.System;
-        Current = settings.Load();
+        Current = settings.LoadReadPolicy();
     }
 
     public ReadPolicySnapshot Current { get; private set; }
@@ -217,7 +126,7 @@ public sealed class ReadPolicyService
         object payload,
         CancellationToken cancellationToken)
     {
-        _settings.Save(updated);
+        _settings.SaveReadPolicy(updated);
         Current = updated;
 
         var agentEvent = new AgentEvent(

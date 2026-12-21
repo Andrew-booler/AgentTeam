@@ -81,9 +81,8 @@ internal sealed class AppComposition :
 
         var artifacts = new SqliteArtifactStore(storeOptions);
 
-        var readPolicy = new ReadPolicyService(
-            new TrustedReadPolicyStore(Path.Combine(local, "AgentTeam", "settings.json")),
-            Store);
+        var settings = new TrustedSettingsStore(Path.Combine(local, "AgentTeam", "settings.json"));
+        var readPolicy = new ReadPolicyService(settings, Store);
         readPolicy.InitializeAsync().GetAwaiter().GetResult();
         ReadPolicyText = $"读取档位：{readPolicy.Current.Mode}";
 
@@ -105,7 +104,8 @@ internal sealed class AppComposition :
             artifacts: artifacts,
             options: new LoopOptions(),
             readBoundary: new ReadBoundary(_workspaceRoot, readPolicy.Current),
-            providers: _providers);
+            providers: _providers,
+            writeThresholdSource: settings);
     }
 
     /// <summary>首装默认档位；与旧版硬编码档位保持一致，避免升级后失去可用端点。</summary>

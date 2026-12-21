@@ -79,13 +79,15 @@ public sealed class ApprovalService
     /// <summary>
     /// 请求审批：写 Pending 记录与 ApprovalRequested 事件，运行转 Approving，随后挂起等待决策或超时。
     /// 只读工具或无需审批的写入直接放行；命会话豁免时写 Exempted 记录并立即放行。
+    /// <paramref name="allowSessionExemption"/> 为 false（阈值任一维为 0）时不做会话豁免，必须人工决策。
     /// </summary>
     public async Task<ApprovalTicket> RequestAsync(
         ToolContext context,
         IAgentTool tool,
         JsonElement arguments,
         string argumentsJson,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool allowSessionExemption = true)
     {
         var intent = tool.DescribeIntent(context, arguments);
         if (tool.Risk == ToolRisk.ReadOnly || intent is null || !tool.RequiresApproval)
@@ -101,7 +103,7 @@ public sealed class ApprovalService
         var hash = Hash(argumentsJson);
         var summary = Summarize(argumentsJson);
 
-        if (await HasApprovedInSessionAsync(run, scope, cancellationToken).ConfigureAwait(false))
+        if (allowSessionExemption && await HasApprovedInSessionAsync(run, scope, cancellationToken).ConfigureAwait(false))
         {
             return await CreateExemptedTicketAsync(
                 run,
@@ -144,12 +146,14 @@ public sealed class ApprovalService
 
     /// <summary>
     /// 批量审批：一轮内多个写入合并为一次确认，逐项可批准/拒绝；只做一次 Approving 状态转移。
-    /// 已命中豁免的项直接返回 Exempted 票据；Items 顺序与 inputs 一致。
+    /// 已命中豁免的项直接返回 Exempted 票据；<paramref name="allowSessionExemption"/> 为 false 时不做豁免。
+    /// Items 顺序与 inputs 一致。
     /// </summary>
     public async Task<BatchApprovalResult> RequestBatchAsync(
         ToolContext context,
         IReadOnlyList<BatchApprovalInput> inputs,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool allowSessionExemption = true)
     {
         var run = await _store.GetRunAsync(context.RunId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"运行不存在：{context.RunId}");
@@ -167,7 +171,8 @@ public sealed class ApprovalService
             var hash = Hash(input.ArgumentsJson);
             var summary = Summarize(input.ArgumentsJson);
 
-            if (await HasApprovedInSessionAsync(run, scope, cancellationToken).ConfigureAwait(false))
+            if (allowSessionExemption
+                && await HasApprovedInSessionAsync(run, scope, cancellationToken).ConfigureAwait(false))
             {
                 tickets.Add(await CreateExemptedTicketAsync(
                     run,

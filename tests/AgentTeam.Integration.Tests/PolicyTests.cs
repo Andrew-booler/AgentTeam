@@ -112,10 +112,12 @@ public sealed class PolicyTests
     [Fact]
     public async Task SamePathSecondWrite_IsExempted_AndRecorded()
     {
-        using var harness = await Harness.CreateAsync(new LoopOptions(MaxAutoWriteLines: 0));
+        // 阈值压到 1 行、每次写入 2 行：两次都越阈值，第一次批准后同路径第二次写入走会话豁免。
+        // 不能用 0 构造：阈值 0 表示“所有写入都需确认”，豁免必须关闭（ADR-0011）。
+        using var harness = await Harness.CreateAsync(new LoopOptions(MaxAutoWriteLines: 1));
         harness.Model
-            .Then(ToolCallTurn("c1", "write_file", """{"path":"y.txt","content":"a","mode":"append"}"""))
-            .Then(ToolCallTurn("c2", "write_file", """{"path":"y.txt","content":"b","mode":"append"}"""))
+            .Then(ToolCallTurn("c1", "write_file", """{"path":"y.txt","content":"a\n1","mode":"append"}"""))
+            .Then(ToolCallTurn("c2", "write_file", """{"path":"y.txt","content":"a\n1","mode":"append"}"""))
             .Then(TextTurn("second"));
 
         var pending = harness.Loop.RunAsync(Request());
@@ -124,7 +126,7 @@ public sealed class PolicyTests
         var run = await pending;
 
         Assert.Equal(RunStatus.Completed, run.Status);
-        Assert.Equal("ab", await File.ReadAllTextAsync(Path.Combine(harness.Workspace, "y.txt")));
+        Assert.Equal("a\n1a\n1", await File.ReadAllTextAsync(Path.Combine(harness.Workspace, "y.txt")));
         Assert.Empty(harness.Approvals.Pending);
 
         var records = await harness.Store.ListApprovalsAsync(run.Id);

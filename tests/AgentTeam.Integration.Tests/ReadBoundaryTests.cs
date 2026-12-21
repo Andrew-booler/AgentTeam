@@ -123,7 +123,7 @@ public sealed class ReadBoundaryTests : IDisposable
         await store.InitializeAsync();
 
         var settingsPath = Path.Combine(_base, "settings", "settings.json");
-        var service = new ReadPolicyService(new TrustedReadPolicyStore(settingsPath), store);
+        var service = new ReadPolicyService(new TrustedSettingsStore(settingsPath), store);
         await service.InitializeAsync();
 
         await service.SetModeAsync(ReadAccessMode.Allowlist);
@@ -152,7 +152,7 @@ public sealed class ReadBoundaryTests : IDisposable
             Assert.Equal(normalized, removed.RootElement.GetProperty("directory").GetString());
         }
 
-        var reloaded = new TrustedReadPolicyStore(settingsPath).Load();
+        var reloaded = new TrustedSettingsStore(settingsPath).LoadReadPolicy();
         Assert.Equal(ReadAccessMode.Allowlist, reloaded.Mode);
         Assert.Empty(reloaded.AllowlistDirectories);
     }
