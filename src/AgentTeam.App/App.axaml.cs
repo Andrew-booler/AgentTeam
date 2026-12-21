@@ -26,7 +26,8 @@ public partial class App : Application
                 composition.ReadPolicyText,
                 composition,
                 composition,
-                new AvaloniaUiDispatcher());
+                new AvaloniaUiDispatcher(),
+                composition);
 
             desktop.MainWindow = new MainWindow { DataContext = viewModel };
             desktop.Exit += (_, _) => composition.Dispose();
@@ -45,6 +46,7 @@ internal sealed class AppComposition :
     ISessionCreator,
     IApprovalGateway,
     IChangeSetGateway,
+    IProviderSettingsGateway,
     IDisposable
 {
     private const string SystemPrompt =
@@ -54,6 +56,7 @@ internal sealed class AppComposition :
     private readonly HttpClient _http;
     private readonly AgentLoop _loop;
     private readonly string _workspaceRoot;
+    private readonly ProviderCatalog _providers;
 
     public AppComposition()
     {
@@ -84,22 +87,13 @@ internal sealed class AppComposition :
         readPolicy.InitializeAsync().GetAwaiter().GetResult();
         ReadPolicyText = $"读取档位：{readPolicy.Current.Mode}";
 
-        var registry = new InMemoryProviderRegistry();
-        registry.Upsert(new ProviderProfile(
-            "main",
-            ProviderProtocol.OpenAiChat,
-            "https://ws-8mf1tjg3auks3710.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
-            "qwen3.8-27b",
-            "AgentTeam.OpenAI.Main",
-            new ProviderCapabilities(ToolCalling: true),
-            new ProviderSettings(
-                Temperature: 0.2,
-                MaxOutputTokens: 2048,
-                MaxRetries: 2,
-                Timeout: TimeSpan.FromMinutes(2))));
+        // 档位目录由用户设置维护；首次启动落到默认档位。密钥只保留引用名，配置与导出都不含密钥。
+        _providers = new ProviderCatalog(
+            Path.Combine(local, "AgentTeam", "providers.json"),
+            [CreateDefaultProvider()]);
 
         _http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-        var model = new OpenAiModelClient(_http, registry, new WindowsCredentialResolver());
+        var model = new OpenAiModelClient(_http, _providers, new WindowsCredentialResolver());
         Approvals = new ApprovalService(Store, new ApprovalOptions(TimeSpan.FromMinutes(5)));
         ChangeSets = new ChangeSetService(Store, artifacts);
 
@@ -111,8 +105,23 @@ internal sealed class AppComposition :
             artifacts: artifacts,
             options: new LoopOptions(),
             readBoundary: new ReadBoundary(_workspaceRoot, readPolicy.Current),
-            providers: registry);
+            providers: _providers);
     }
+
+    /// <summary>首装默认档位；与旧版硬编码档位保持一致，避免升级后失去可用端点。</summary>
+    private static ProviderProfile CreateDefaultProvider()
+        => new(
+            "main",
+            ProviderProtocol.OpenAiChat,
+            "https://ws-8mf1tjg3auks3710.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            "qwen3.8-27b",
+            "AgentTeam.OpenAI.Main",
+            new ProviderCapabilities(ToolCalling: true),
+            new ProviderSettings(
+                Temperature: 0.2,
+                MaxOutputTokens: 2048,
+                MaxRetries: 2,
+                Timeout: TimeSpan.FromMinutes(2)));
 
     public SqliteAgentStore Store { get; }
 
@@ -121,6 +130,21 @@ internal sealed class AppComposition :
     public ChangeSetService ChangeSets { get; }
 
     public string ReadPolicyText { get; }
+
+    /// <summary>每次运行都读当前档位，切换只影响下一次模型调用；会话上下文仍从存储回放。</summary>
+    public IReadOnlyList<ProviderProfile> Profiles => _providers.List();
+
+    public ProviderProfile? ActiveProvider => _providers.Active;
+
+    public string? ActiveProviderId => _providers.ActiveProviderId;
+
+    public bool SetActive(string providerId) => _providers.SetActive(providerId);
+
+    public void Save(ProviderProfile profile) => _providers.Upsert(profile);
+
+    public bool Remove(string providerId) => _providers.Remove(providerId);
+
+    public string ExportConfig() => _providers.ExportToFile();
 
     public IReadOnlyList<ApprovalRequest> Pending => Approvals.Pending;
 
@@ -149,7 +173,7 @@ internal sealed class AppComposition :
         string userPrompt,
         CancellationToken cancellationToken = default)
         => _loop.RunAsync(
-            new LoopRequest(sessionId, "main", userPrompt, SystemPrompt, AgentId: "main"),
+            new LoopRequest(sessionId, ResolveProviderId(), userPrompt, SystemPrompt, AgentId: "main"),
             cancellationToken);
 
     /// <summary>续跑：新运行记录 ParentRunId，旧运行保持 Interrupted，不复活。</summary>
@@ -161,12 +185,18 @@ internal sealed class AppComposition :
         => _loop.RunAsync(
             new LoopRequest(
                 sessionId,
-                "main",
+                ResolveProviderId(),
                 userPrompt,
                 SystemPrompt,
                 ParentRunId: parentRunId,
                 AgentId: "main"),
             cancellationToken);
+
+    /// <summary>运行入口的档位解析：始终取当前档位，不在组合根缓存，避免切换后仍用旧档位。</summary>
+    private string ResolveProviderId()
+        => _providers.ActiveProviderId
+            ?? _providers.List().FirstOrDefault()?.Id
+            ?? "main";
 
     public async Task<Session> CreateAsync(string title, CancellationToken cancellationToken = default)
     {
