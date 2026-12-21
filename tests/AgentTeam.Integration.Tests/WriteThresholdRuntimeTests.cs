@@ -203,6 +203,27 @@ public sealed class WriteThresholdRuntimeTests
     }
 
     [Fact]
+    public async Task ZeroThreshold_DeniedWrite_DoesNotWriteAndProducesNoToolInvocation()
+    {
+        using var harness = await Harness.CreateAsync(new LoopOptions(MaxAutoWriteFiles: 0));
+        var target = Path.Combine(harness.Workspace, "denied.txt");
+        harness.Model
+            .Then(ToolCallTurn("c1", "create_file", """{"path":"denied.txt","content":"x"}"""))
+            .Then(TextTurn("done"));
+
+        var pendingRun = harness.Loop.RunAsync(Request());
+        var approvals = await WaitForPendingAsync(harness.Approvals, pendingRun, 1);
+        await harness.Approvals.DecideAsync(Assert.Single(approvals).ApprovalId, ApprovalDecision.Denied);
+        var run = await pendingRun;
+
+        Assert.Equal(RunStatus.Completed, run.Status);
+        Assert.False(File.Exists(target));
+        Assert.Empty(await harness.Store.ListInvocationsAsync(run.Id));
+        var record = Assert.Single(await harness.Store.ListApprovalsAsync(run.Id));
+        Assert.Equal(ApprovalDecision.Denied, record.Decision);
+    }
+
+    [Fact]
     public async Task MidRunSave_OnlyAffectsNextRun_AndBothBudgetsRecordTheirSnapshot()
     {
         var source = new MutableThresholdSource();
