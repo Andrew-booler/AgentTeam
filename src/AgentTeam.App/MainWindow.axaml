@@ -440,6 +440,63 @@
                            Foreground="#e06c75"
                            FontSize="11"
                            TextWrapping="Wrap" />
+
+                <Border Height="1" Background="#3a3a3a" Margin="0,10,0,2" />
+
+                <!-- 写入阈值：默认值、范围与 0 的语义以后端契约为准，界面只负责输入、提示与调用保存 -->
+                <TextBlock Text="写入阈值" FontWeight="SemiBold" Margin="0,6,0,0" />
+                <TextBlock Text="单个运行内自动写入的累计上限：文件数 / 行数（新增 + 删除）/ 字节数。超过上限的写入需要人工确认；三项独立判定，等于上限仍自动写入。"
+                           FontSize="11"
+                           Opacity="0.7"
+                           TextWrapping="Wrap" />
+                <TextBlock Text="{Binding ThresholdZeroHint}"
+                           FontSize="11"
+                           Foreground="#d7ba7d"
+                           TextWrapping="Wrap"
+                           AutomationProperties.Name="阈值为 0 的说明" />
+
+                <StackPanel Spacing="4">
+                  <TextBlock Text="最大自动写入文件数（默认 10，范围 0–1000）" FontSize="11" Opacity="0.7" />
+                  <TextBox Text="{Binding ThresholdFilesText, Mode=TwoWay}"
+                           AutomationProperties.Name="最大自动写入文件数" />
+                </StackPanel>
+
+                <StackPanel Spacing="4">
+                  <TextBlock Text="最大自动写入行数（默认 300，范围 0–100000）" FontSize="11" Opacity="0.7" />
+                  <TextBox Text="{Binding ThresholdLinesText, Mode=TwoWay}"
+                           AutomationProperties.Name="最大自动写入行数" />
+                </StackPanel>
+
+                <StackPanel Spacing="4">
+                  <TextBlock Text="最大自动写入字节数（默认 2097152，范围 0–1073741824）" FontSize="11" Opacity="0.7" />
+                  <TextBox Text="{Binding ThresholdBytesText, Mode=TwoWay}"
+                           AutomationProperties.Name="最大自动写入字节数" />
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                  <Button Content="保存阈值"
+                          Command="{Binding SaveWriteThresholdsCommand}"
+                          AutomationProperties.Name="保存写入阈值" />
+                  <Button Content="恢复默认值"
+                          Command="{Binding RestoreWriteThresholdDefaultsCommand}"
+                          AutomationProperties.Name="恢复写入阈值默认值" />
+                </StackPanel>
+
+                <TextBlock Text="{Binding ThresholdWarningText}"
+                           IsVisible="{Binding HasThresholdWarning}"
+                           Foreground="#d7ba7d"
+                           FontSize="11"
+                           TextWrapping="Wrap" />
+                <TextBlock Text="{Binding ThresholdStatusText}"
+                           IsVisible="{Binding HasThresholdStatus}"
+                           Foreground="#98c379"
+                           FontSize="11"
+                           TextWrapping="Wrap" />
+                <TextBlock Text="{Binding ThresholdErrorText}"
+                           IsVisible="{Binding HasThresholdError}"
+                           Foreground="#e06c75"
+                           FontSize="11"
+                           TextWrapping="Wrap" />
               </StackPanel>
             </ScrollViewer>
           </Grid>
