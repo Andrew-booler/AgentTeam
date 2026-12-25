@@ -1,0 +1,314 @@
+{
+  "version": 1,
+  "description": "docs_check.py 历史遗留违规基线：每条登记文件、规则、违规值及允许次数、原因与负责人；基线之外的违规仍以退出码 1 失败。",
+  "entries": [
+    {
+      "rule": "commit",
+      "path": "docs/reviews/2026-12-19-docs-correction.md",
+      "values": {
+        "42d9f94": 1,
+        "96d9b71": 1,
+        "e71dbf6": 1,
+        "fc58753": 1
+      },
+      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "commit",
+      "path": "docs/reviews/2026-12-21-create-file-approval.md",
+      "values": {
+        "d0c8422": 2
+      },
+      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "commit",
+      "path": "docs/reviews/2026-12-21-p1-13-rerun.md",
+      "values": {
+        "0b6568b": 1,
+        "18382dd": 2,
+        "2c49c35": 1,
+        "305676f": 1,
+        "607c3f4": 1,
+        "6321ace": 1,
+        "7e56603": 1,
+        "c8c4521": 1,
+        "d0c8422": 1,
+        "d0c84222fc4e732fa0ba040f364d25e4ff80d45c": 1
+      },
+      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "commit",
+      "path": "docs/reviews/2026-12-21-write-threshold-settings.md",
+      "values": {
+        "af91c808": 1,
+        "af91c808fd89271d41d781c79a63a1bf3c3c04c9": 1
+      },
+      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "commit",
+      "path": "docs/roadmap.md",
+      "values": {
+        "3e5716f": 1
+      },
+      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "commit",
+      "path": "docs/status.md",
+      "values": {
+        "0b6568b": 1,
+        "18382dd": 1,
+        "3e5716f": 3,
+        "a8089ea": 1,
+        "fc58753": 1
+      },
+      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "commit",
+      "path": "docs/testing/测试执行记录.md",
+      "values": {
+        "fc58753": 1
+      },
+      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "commit",
+      "path": "docs/实施记录/2026-W51.md",
+      "values": {
+        "58daf0c": 1
+      },
+      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "commit",
+      "path": "docs/需求说明.md",
+      "values": {
+        "3e5716f": 1,
+        "607c3f4": 1
+      },
+      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "adr-index",
+      "path": "docs/adr/README.md",
+      "values": {
+        "0002:title": 1,
+        "0003:title": 1,
+        "0004:title": 1,
+        "0005:title": 1,
+        "0006:title": 1,
+        "0009:title": 1
+      },
+      "reason": "ADR 索引使用简写标题，与 ADR 文件标题不完全一致；属历史遗留，不回改现有 docs 内容",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "bare-id",
+      "path": "docs/Phase1任务拆解.md",
+      "values": {
+        "D1": 1,
+        "D11": 1,
+        "D2": 1,
+        "D3": 2,
+        "D4": 2,
+        "D5": 1,
+        "D6": 1,
+        "D7": 2,
+        "D9": 1
+      },
+      "reason": "历史文档按开发规范 §2.1 不回改；按文件+编号登记既有出现次数，新增出现仍会失败",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "bare-id",
+      "path": "docs/README.md",
+      "values": {
+        "D11": 1
+      },
+      "reason": "历史文档按开发规范 §2.1 不回改；按文件+编号登记既有出现次数，新增出现仍会失败",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "bare-id",
+      "path": "docs/adr/0010-create-file-threshold.md",
+      "values": {
+        "D11": 4
+      },
+      "reason": "历史文档按开发规范 §2.1 不回改；按文件+编号登记既有出现次数，新增出现仍会失败",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "bare-id",
+      "path": "docs/adr/0011-write-approval-thresholds.md",
+      "values": {
+        "D11": 1
+      },
+      "reason": "历史文档按开发规范 §2.1 不回改；按文件+编号登记既有出现次数，新增出现仍会失败",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "bare-id",
+      "path": "docs/reviews/2026-12-19-docs-correction.md",
+      "values": {
+        "D10": 2,
+        "D11": 1,
+        "D3": 2,
+        "D4": 2,
+        "D5": 1,
+        "D6": 1,
+        "D7": 1,
+        "D8": 1,
+        "D9": 1
+      },
+      "reason": "历史文档按开发规范 §2.1 不回改；按文件+编号登记既有出现次数，新增出现仍会失败",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "bare-id",
+      "path": "docs/reviews/2026-12-21-create-file-approval.md",
+      "values": {
+        "D11": 5
+      },
+      "reason": "历史文档按开发规范 §2.1 不回改；按文件+编号登记既有出现次数，新增出现仍会失败",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "bare-id",
+      "path": "docs/reviews/2026-12-21-p1-13-rerun.md",
+      "values": {
+        "D1": 7,
+        "D2": 5,
+        "D3": 7,
+        "D4": 6,
+        "D5": 4,
+        "D6": 2
+      },
+      "reason": "历史文档按开发规范 §2.1 不回改；按文件+编号登记既有出现次数，新增出现仍会失败",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "bare-id",
+      "path": "docs/reviews/2026-12-21-write-threshold-settings.md",
+      "values": {
+        "D11": 1
+      },
+      "reason": "历史文档按开发规范 §2.1 不回改；按文件+编号登记既有出现次数，新增出现仍会失败",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "bare-id",
+      "path": "docs/roadmap.md",
+      "values": {
+        "D1": 4,
+        "D11": 2,
+        "D6": 2
+      },
+      "reason": "历史文档按开发规范 §2.1 不回改；按文件+编号登记既有出现次数，新增出现仍会失败",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "bare-id",
+      "path": "docs/status.md",
+      "values": {
+        "D1": 2,
+        "D11": 1,
+        "D2": 1,
+        "D6": 1
+      },
+      "reason": "历史文档按开发规范 §2.1 不回改；按文件+编号登记既有出现次数，新增出现仍会失败",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "bare-id",
+      "path": "docs/testing/测试执行记录.md",
+      "values": {
+        "D1": 1,
+        "D2": 1,
+        "D3": 1
+      },
+      "reason": "历史文档按开发规范 §2.1 不回改；按文件+编号登记既有出现次数，新增出现仍会失败",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "bare-id",
+      "path": "docs/安全与权限边界.md",
+      "values": {
+        "D3": 1
+      },
+      "reason": "历史文档按开发规范 §2.1 不回改；按文件+编号登记既有出现次数，新增出现仍会失败",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "bare-id",
+      "path": "docs/实施记录/2026-W51.md",
+      "values": {
+        "D1": 2,
+        "D2": 2
+      },
+      "reason": "历史文档按开发规范 §2.1 不回改；按文件+编号登记既有出现次数，新增出现仍会失败",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "bare-id",
+      "path": "docs/开发规范.md",
+      "values": {
+        "D1": 2,
+        "D11": 1
+      },
+      "reason": "历史文档按开发规范 §2.1 不回改；按文件+编号登记既有出现次数，新增出现仍会失败",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "bare-id",
+      "path": "docs/开工前决策清单.md",
+      "values": {
+        "D1": 3,
+        "D10": 1,
+        "D11": 4,
+        "D2": 2,
+        "D3": 1,
+        "D4": 1,
+        "D5": 1,
+        "D6": 2,
+        "D7": 1,
+        "D8": 2,
+        "D9": 1
+      },
+      "reason": "历史文档按开发规范 §2.1 不回改；按文件+编号登记既有出现次数，新增出现仍会失败",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "bare-id",
+      "path": "docs/文档管理制度.md",
+      "values": {
+        "D1": 1,
+        "D11": 3,
+        "D7": 1
+      },
+      "reason": "历史文档按开发规范 §2.1 不回改；按文件+编号登记既有出现次数，新增出现仍会失败",
+      "owner": "Rain（文档基线）"
+    },
+    {
+      "rule": "bare-id",
+      "path": "docs/需求说明.md",
+      "values": {
+        "D11": 1
+      },
+      "reason": "历史文档按开发规范 §2.1 不回改；按文件+编号登记既有出现次数，新增出现仍会失败",
+      "owner": "Rain（文档基线）"
+    }
+  ]
+}
