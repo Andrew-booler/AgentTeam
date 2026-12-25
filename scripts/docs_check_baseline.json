@@ -4,101 +4,11 @@
   "entries": [
     {
       "rule": "commit",
-      "path": "docs/reviews/2026-12-19-docs-correction.md",
-      "values": {
-        "42d9f94": 1,
-        "96d9b71": 1,
-        "e71dbf6": 1,
-        "fc58753": 1
-      },
-      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
-      "owner": "Rain（文档基线）"
-    },
-    {
-      "rule": "commit",
-      "path": "docs/reviews/2026-12-21-create-file-approval.md",
-      "values": {
-        "d0c8422": 2
-      },
-      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
-      "owner": "Rain（文档基线）"
-    },
-    {
-      "rule": "commit",
-      "path": "docs/reviews/2026-12-21-p1-13-rerun.md",
-      "values": {
-        "0b6568b": 1,
-        "18382dd": 2,
-        "2c49c35": 1,
-        "305676f": 1,
-        "607c3f4": 1,
-        "6321ace": 1,
-        "7e56603": 1,
-        "c8c4521": 1,
-        "d0c8422": 1,
-        "d0c84222fc4e732fa0ba040f364d25e4ff80d45c": 1
-      },
-      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
-      "owner": "Rain（文档基线）"
-    },
-    {
-      "rule": "commit",
-      "path": "docs/reviews/2026-12-21-write-threshold-settings.md",
-      "values": {
-        "af91c808": 1,
-        "af91c808fd89271d41d781c79a63a1bf3c3c04c9": 1
-      },
-      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
-      "owner": "Rain（文档基线）"
-    },
-    {
-      "rule": "commit",
-      "path": "docs/roadmap.md",
-      "values": {
-        "3e5716f": 1
-      },
-      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
-      "owner": "Rain（文档基线）"
-    },
-    {
-      "rule": "commit",
-      "path": "docs/status.md",
-      "values": {
-        "0b6568b": 1,
-        "18382dd": 1,
-        "3e5716f": 3,
-        "a8089ea": 1,
-        "fc58753": 1
-      },
-      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
-      "owner": "Rain（文档基线）"
-    },
-    {
-      "rule": "commit",
-      "path": "docs/testing/测试执行记录.md",
-      "values": {
-        "fc58753": 1
-      },
-      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
-      "owner": "Rain（文档基线）"
-    },
-    {
-      "rule": "commit",
       "path": "docs/实施记录/2026-W51.md",
       "values": {
         "58daf0c": 1
       },
-      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
-      "owner": "Rain（文档基线）"
-    },
-    {
-      "rule": "commit",
-      "path": "docs/需求说明.md",
-      "values": {
-        "3e5716f": 1,
-        "607c3f4": 1
-      },
-      "reason": "仓库为浅克隆（本地只有基线提交），历史提交对象不在本地对象库；上游完整仓库可解析，历史文档不回改",
+      "reason": "历史负例，故意保留，不可解析：docs/实施记录/2026-W51.md §21 说明早前汇报的提交 58daf0c 与对应功能均不存在",
       "owner": "Rain（文档基线）"
     },
     {
